@@ -10,9 +10,10 @@ NC='\033[0m'
 ENV_FILE="/etc/default/de_deploy-engine/deploy-engine.env"
 FILES_DIR="/opt/de_deploy-engine/files"
 
-# Фолбек для локального автономного запуска из каталога репозитория
+# Если скрипт запущен локально из каталога пакета/архива (рядом есть ../files/main.py),
+# приоритетно используем локальное ядро для корректного самообновления поверх старой версии.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ ! -d "$FILES_DIR" ] && [ -d "${SCRIPT_DIR}/../files" ]; then
+if [ -f "${SCRIPT_DIR}/../files/main.py" ]; then
     FILES_DIR="$(cd "${SCRIPT_DIR}/../files" && pwd)"
 fi
 

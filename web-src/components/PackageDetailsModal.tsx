@@ -114,14 +114,18 @@ export function PackageDetailsModal(props: Props) {
     }
     setBusy(true);
     try {
-      await sdk.api.call('save_env_preset', {
+      const res = await sdk.api.call<{ warning?: string | null; applied_system?: boolean }>('save_env_preset', {
         package: pkg.key,
         values: draftValues,
         apply_system: applySystem,
         sandbox,
         sandbox_os: sandboxOs,
       });
-      sdk.notifyToast(applySystem ? 'Пресет сохранён и применён в системный .env' : 'Пресет .env сохранён', 'success');
+      if (res?.warning) {
+        sdk.notifyToast(res.warning, 'warning');
+      } else {
+        sdk.notifyToast(applySystem ? 'Пресет сохранён и применён в системный .env' : 'Пресет .env сохранён', 'success');
+      }
       onEnvSaved();
       await loadEnvInspect(revealSecrets);
       await loadEnvForm();

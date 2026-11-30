@@ -47,8 +47,33 @@ class EnvInspector:
         found_path = shutil.which(canonical_name)
         return found_path
 
+    @staticmethod
+    def _parse_text_runtime_config(raw_out: str) -> Optional[Dict[str, Any]]:
+        """Извлекает пары KEY=VALUE из текстового вывода --show-config (с приоритетом секции #AUTO#)."""
+        lines = raw_out.splitlines()
+        auto_idx = next(
+            (i for i, ln in enumerate(lines) if ln.strip().startswith("===") and ("#AUTO#" in ln or "вычислен" in ln.lower())),
+            -1,
+        )
+        scan_lines = lines[auto_idx + 1 :] if auto_idx >= 0 else lines
+        parsed: Dict[str, Any] = {}
+        for ln in scan_lines:
+            text = ln.strip()
+            if not text or text.startswith("#") or text.startswith("===") or "=" not in text:
+                continue
+            if text.startswith("export "):
+                text = text[7:].strip()
+            k, v = text.split("=", 1)
+            key = k.strip()
+            if key and key[0].isalpha() and all(ch.isalnum() or ch == "_" for ch in key):
+                val = v.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                    val = val[1:-1]
+                parsed[key] = val
+        return parsed or None
+
     def _probe_runtime_config(self, canonical_name: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        """Вызывает `<pkg> --show-config --json` (shell=False) и возвращает распарсенный JSON."""
+        """Вызывает `<pkg> --show-config --json` (shell=False) и возвращает распарсенный JSON или KEY=VALUE."""
         cli_path = self._find_package_cli(canonical_name)
         if not cli_path:
             return None, "CLI-команда пакета не найдена в системе (показаны значения из .env)"
@@ -65,10 +90,15 @@ class EnvInspector:
             raw_out = (getattr(res, "stdout", "") or "").strip()
             if not raw_out:
                 return None, "пустой ответ от --show-config --json"
-            data = json.loads(raw_out)
-            if isinstance(data, dict):
-                return data, None
-            return None, "некорректный JSON-ответ от --show-config --json"
+            try:
+                data = json.loads(raw_out)
+                if isinstance(data, dict):
+                    return data, None
+            except json.JSONDecodeError:
+                text_data = self._parse_text_runtime_config(raw_out)
+                if text_data:
+                    return text_data, None
+            return None, "пакет не поддерживает JSON-вывод --show-config (показаны значения из .env)"
         except Exception as err:
             return None, f"не удалось опросить runtime-конфигурацию ({err})"
 

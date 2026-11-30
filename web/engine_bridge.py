@@ -130,6 +130,8 @@ class EngineBridge:
                     "desc": str((u_spec or {}).get("desc") or ""),
                 })
             preset_path = eng.env_manager.get_local_preset_path(pkg_name)
+            st_has_env = bool(st and any(str(f).endswith(".env") for f in (st.get("files") or [])))
+            has_preset = os.path.isfile(preset_path)
             packages_out.append({
                 "key": ns,
                 "name": pkg_name,
@@ -145,8 +147,8 @@ class EngineBridge:
                 "after": list(pkg.get("after") or []),
                 "manifest_available": True,
                 "is_external": bool(pkg.get("is_external_manifest")),
-                "has_env": env_spec is not None,
-                "has_preset": bool(env_spec and os.path.isfile(preset_path)),
+                "has_env": bool(env_spec is not None or st_has_env or has_preset),
+                "has_preset": has_preset,
                 "has_service": any(u["type"] in ("unit", "service", "timer", "plist") for u in units_out),
                 "units": units_out,
                 "backups": backups_by_pkg.get(pkg_name, []),
@@ -156,6 +158,8 @@ class EngineBridge:
             ns = str((st or {}).get("namespace") or name)
             if ns in seen_keys or name in seen_keys:
                 continue
+            ext_preset = os.path.isfile(eng.env_manager.get_local_preset_path(name))
+            ext_env = ext_preset or any(str(f).endswith(".env") for f in ((st or {}).get("files") or []))
             packages_out.append({
                 "key": ns, "name": name, "category": os.path.dirname(ns) or "внешние",
                 "desc": str((st or {}).get("desc") or ""), "installed": True,
@@ -163,7 +167,7 @@ class EngineBridge:
                 "available_version": str((st or {}).get("version") or "unknown"),
                 "update_status": "current", "compatible": True, "platforms": [],
                 "requires": [], "after": [], "manifest_available": False, "is_external": True,
-                "has_env": False, "has_preset": False,
+                "has_env": ext_env, "has_preset": ext_preset,
                 "has_service": bool(inspector.get_package_service_units(name)),
                 "units": [], "backups": backups_by_pkg.get(name, []),
             })

@@ -124,7 +124,7 @@ class TestDeployEngineWebModule(unittest.TestCase):
     def test_state_preview_env_and_background_sandbox_job(self):
         st = self.api.handle(self._ctx("get_state", {"sandbox": True, "sandbox_os": "debian"}))
         self.assertTrue(st["ok"])
-        self.assertEqual(st["data"]["engine_version"], "3.1.0")
+        self.assertEqual(st["data"]["engine_version"], "3.1.1")
         pkgs = {p["name"]: p for p in st["data"]["packages"]}
         self.assertIn("demo-svc", pkgs)
         self.assertTrue(pkgs["demo-svc"]["has_env"])
@@ -183,6 +183,51 @@ class TestDeployEngineWebModule(unittest.TestCase):
         bad = self.api.handle(self._ctx("get_job_status", {"job_id": "../../etc/passwd"}))
         self.assertFalse(bad["ok"])
         self.assertIn("Некорректный идентификатор задачи", bad["error"])
+
+    def test_text_runtime_probe_and_system_env_fallback_without_template(self):
+        from lib.env.env_inspector import EnvInspector
+
+        # 1. Текстовый вывод --show-config (как в de-web) корректно парсится без JSONDecodeError
+        sample_out = (
+            "=== Файл конфигурации (/etc/default/de_web/de-web.env) ===\n"
+            "SSL_ENABLED=#AUTO#\n\n"
+            "=== Актуальные вычисленные значения (#AUTO#) ===\n"
+            "PORT=3000\n"
+            "SSL_ENABLED=true\n"
+        )
+        parsed = EnvInspector._parse_text_runtime_config(sample_out)
+        self.assertEqual(parsed, {"PORT": "3000", "SSL_ENABLED": "true"})
+
+        # 2. Пакет без локального шаблона (только системный .env в state.json) доступен в редакторе пресета
+        ext_env = os.path.join(self.sb_dir, "etc", "default", "de_web", "de-web.env")
+        os.makedirs(os.path.dirname(ext_env), exist_ok=True)
+        with open(ext_env, "w", encoding="utf-8") as fh:
+            fh.write('# Порт панели\nPORT="3000"\nSSL_ENABLED="#AUTO#"\n')
+
+        eng = self.api.bridge.create_engine(sandbox=True, sandbox_os="debian", sandbox_dir=self.sb_dir)
+        eng.state_repo.mark_installed("de-web", "1.2.0", [ext_env])
+
+        orig_create = self.api.bridge.create_engine
+        self.api.bridge.create_engine = lambda **kw: orig_create(**dict(kw, sandbox_dir=self.sb_dir))
+        try:
+            form_res = self.api.handle(self._ctx("get_env_form", {"package": "de-web", "sandbox": True, "sandbox_os": "debian"}))
+            self.assertTrue(form_res["ok"], form_res)
+            self.assertTrue(form_res["data"]["has_env"])
+            self.assertEqual(form_res["data"]["template_source"], "system")
+            keys = [f["key"] for f in form_res["data"]["fields"]]
+            self.assertIn("PORT", keys)
+
+            save_res = self.api.handle(self._ctx("save_env_preset", {
+                "package": "de-web", "values": {"PORT": "3443", "SSL_ENABLED": "true"},
+                "apply_system": True, "sandbox": True, "sandbox_os": "debian",
+            }))
+            self.assertTrue(save_res["ok"], save_res)
+            self.assertTrue(save_res["data"]["applied_system"])
+            with open(ext_env, encoding="utf-8") as fh:
+                updated = fh.read()
+            self.assertIn('PORT="3443"', updated)
+        finally:
+            self.api.bridge.create_engine = orig_create
 
 
 if __name__ == "__main__":
