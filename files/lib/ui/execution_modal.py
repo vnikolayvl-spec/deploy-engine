@@ -14,7 +14,9 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, ContentSwitcher, Label, RichLog
 
+from lib.lifecycle.hook_script_auditor import HookScriptAuditor
 from lib.ui.activity_indicator import ActivityIndicator
+from lib.ui.hook_audit_modal import HookAuditModal
 from lib.ui.package_env_panel import PackageEnvPanel
 from lib.ui.plan_executor import PlanExecutor
 
@@ -241,6 +243,17 @@ class ExecutionModal(ModalScreen):
     def execute_plan_synchronously(self) -> None:
         PlanExecutor.execute_plan(self.engine, self.actions_plan, remote_deployer=self.remote_deployer)
 
+    def _run_hook_audit_barrier(self) -> bool:
+        """Предполётный аудит скриптов хуков на команды удаления с модальным подтверждением в TUI."""
+        findings = HookScriptAuditor.audit_packages(self.engine, self.ordered_pkg_names)
+        if not findings: return True
+        evt, box = threading.Event(), {"ok": True}
+        def _push_modal() -> None:
+            self.app.push_screen(HookAuditModal(findings), lambda ok: (box.__setitem__("ok", bool(ok)), evt.set()))
+        try:
+            self.app.call_from_thread(_push_modal); evt.wait(); return bool(box["ok"])
+        except Exception: return True
+
     def _run_operations_thread(self) -> None:
         prev_in_tui, prev_cb = bool(getattr(self.engine.context, "in_tui", False)), getattr(self.engine.context, "env_approval_callback", None)
         self.engine.context.in_tui, self.engine.context.env_approval_callback = True, self._await_env_approval_from_thread
@@ -250,6 +263,10 @@ class ExecutionModal(ModalScreen):
         try:
             if not self._run_pre_install_env_barrier():
                 try: self.app.call_from_thread(self._on_execution_finished, False, "Операция отменена пользователем на этапе подтверждения .env.")
+                except Exception: self.is_finished, self.succeeded = True, False
+                return
+            if not self._run_hook_audit_barrier():
+                try: self.app.call_from_thread(self._on_execution_finished, False, "Операция отменена пользователем после аудита скриптов хуков.")
                 except Exception: self.is_finished, self.succeeded = True, False
                 return
             self.execute_plan_synchronously()

@@ -5,6 +5,7 @@ Categories use strictly category.json (optional if only folder name is needed); 
 import difflib
 import os
 from typing import Any, Dict, List, Optional
+from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.discovery.category_manifest_parser import CategoryManifestParser
 from lib.discovery.directory_crawler import DirectoryCrawler
 from lib.discovery.manifest_parser import ManifestParser
@@ -145,16 +146,17 @@ class PackageRegistry:
 
         updated_at = float(data.get("updated_at") or 0)
         for item in list(data.get("folders", {}).values()) + list(data.get("packages", {}).values()):
-            bdir = item.get("base_dir") if isinstance(item, dict) else None
-            if bdir and os.path.isdir(bdir):
+            if not isinstance(item, dict): continue
+            if item.get("is_archive") and not ArchivePackageLoader.is_cached_archive_valid(item):
+                return False
+            bdir = item.get("base_dir")
+            if bdir and not item.get("is_archive") and os.path.isdir(bdir):
                 for mf_name in ("manifest.json", "category.json"):
                     mf_path = os.path.join(bdir, mf_name)
                     if os.path.isfile(mf_path) and os.path.getmtime(mf_path) > updated_at:
                         return False
 
-        self.packages.clear()
-        self.folders.clear()
-        self.resolver.clear()
+        self.packages.clear(); self.folders.clear(); self.resolver.clear()
         for folder_path, folder_data in data.get("folders", {}).items():
             self.register_folder(folder_path, folder_data)
         for namespace, pkg_data in data["packages"].items():
@@ -187,69 +189,67 @@ class PackageRegistry:
 
         for raw_ns, manifest_path in sorted(discovered.items()):
             try:
+                is_arch_entry = raw_ns.endswith("#archive") or ArchivePackageLoader.is_archive_filename(manifest_path)
                 namespace = raw_ns.split("#", 1)[0]
-                parsed = self.parser.parse_file(manifest_path)
-                has_children = self._has_child_namespaces(namespace, clean_all_ns)
+                parsed = ArchivePackageLoader.read_manifest(manifest_path, self.parser) if is_arch_entry else self.parser.parse_file(manifest_path)
+                if not parsed: continue
+                has_children = False if is_arch_entry else self._has_child_namespaces(namespace, clean_all_ns)
                 norm_ns = "" if namespace == "." else namespace.strip("/")
                 base_dir = parsed.get("base_dir", os.path.dirname(os.path.abspath(manifest_path)))
                 root_dir = os.path.abspath(search_roots[0]) if search_roots else base_dir
 
-                if os.path.basename(manifest_path) == "category.json" or parsed.get("is_category"):
+                if not is_arch_entry and (os.path.basename(manifest_path) == "category.json" or parsed.get("is_category")):
                     parent_ns = os.path.dirname(norm_ns) if "/" in norm_ns else ""
-                    if parent_ns:
-                        self._ensure_ancestor_folders(parent_ns, root_dir)
+                    if parent_ns: self._ensure_ancestor_folders(parent_ns, root_dir)
                     self.register_folder(norm_ns or ".", parsed)
                     continue
 
                 pkg_folder = "" if norm_ns == "" else (norm_ns if has_children else (os.path.dirname(norm_ns) if "/" in norm_ns else ""))
-                if pkg_folder:
-                    self._ensure_ancestor_folders(pkg_folder, root_dir)
+                if pkg_folder: self._ensure_ancestor_folders(pkg_folder, root_dir)
 
                 if parsed.get("is_multi_package"):
                     for sub_name, sub_pkg in parsed.get("packages", {}).items():
                         sub_pkg["folder_path"] = pkg_folder
-                        if norm_ns and not has_children and not sub_pkg.get("is_alias"):
-                            sub_pkg["dir_namespace"] = norm_ns
-                        reg_key = f"{pkg_folder}/{sub_name}" if pkg_folder else sub_name
-                        self.register(sub_pkg, reg_key)
+                        if norm_ns and not has_children and not sub_pkg.get("is_alias"): sub_pkg["dir_namespace"] = norm_ns
+                        self.register(sub_pkg, f"{pkg_folder}/{sub_name}" if pkg_folder else sub_name)
                     for inc in parsed.get("includes", []):
                         inc_path = os.path.normpath(os.path.join(base_dir, inc))
-                        if os.path.exists(inc_path):
-                            self.load_legacy_manifest(inc_path, root_base_dir=root_dir)
+                        if os.path.exists(inc_path): self.load_legacy_manifest(inc_path, root_base_dir=root_dir)
                 else:
                     parsed["folder_path"] = pkg_folder
-                    if norm_ns and not has_children:
-                        parsed["dir_namespace"] = norm_ns
+                    if norm_ns and not has_children and not is_arch_entry: parsed["dir_namespace"] = norm_ns
                     pkg_name = parsed["name"]
-                    reg_key = norm_ns if norm_ns else pkg_name
+                    reg_key = f"{pkg_folder}/{pkg_name}" if (is_arch_entry and pkg_folder) else (pkg_name if is_arch_entry else (norm_ns or pkg_name))
+                    if is_arch_entry and self.has(reg_key): continue
                     self.register(parsed, reg_key)
-
             except Exception as err:
                 print(f"❗ Ошибка загрузки манифеста {manifest_path}: {err}")
 
         for folder_path in list(self.folders.keys()):
-            if not self.is_folder_active(folder_path):
-                self.folders[folder_path]["active"] = False
+            if not self.is_folder_active(folder_path): self.folders[folder_path]["active"] = False
         for pkg in self.packages.values():
-            if not self.is_folder_active(pkg.get("folder_path", "")):
-                pkg["active"] = False
-
-        if save_cache:
-            self.save_to_cache()
+            if not self.is_folder_active(pkg.get("folder_path", "")): pkg["active"] = False
+        if save_cache: self.save_to_cache()
         return len(self.packages)
 
     def load_legacy_manifest(self, manifest_path: str, root_base_dir: Optional[str] = None) -> None:
-        """Поддержка прямой загрузки manifest.json или директории пакетов."""
+        """Поддержка прямой загрузки manifest.json, архива (.depkg/.tar.gz) или директории пакетов."""
         abs_path = os.path.abspath(manifest_path)
         if os.path.isdir(abs_path):
             self.scan_directories([abs_path], force_rescan=True, save_cache=False)
             return
+        if ArchivePackageLoader.is_archive_filename(abs_path):
+            parsed = ArchivePackageLoader.read_manifest(abs_path, self.parser)
+            if not parsed: raise ValueError(f"В архиве '{abs_path}' не найден валидный manifest.json.")
+            if parsed.get("is_multi_package"):
+                for sub_name, sub_pkg in parsed.get("packages", {}).items(): self.register(sub_pkg, sub_name)
+            else:
+                self.register(parsed, parsed["name"])
+            return
 
         base_dir = os.path.dirname(abs_path)
         effective_root = root_base_dir or base_dir
-        if root_base_dir is None:
-            self.scan_directories([effective_root], force_rescan=True, save_cache=False)
-
+        if root_base_dir is None: self.scan_directories([effective_root], force_rescan=True, save_cache=False)
         parsed = self.parser.parse_file(abs_path)
         rel_dir = os.path.relpath(base_dir, effective_root)
         norm_rel = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
@@ -257,28 +257,23 @@ class PackageRegistry:
         if os.path.basename(abs_path) == "category.json" or parsed.get("is_category"):
             self.register_folder(norm_rel or ".", parsed)
             return
-
         pkg_folder = os.path.dirname(norm_rel) if "/" in norm_rel else ""
-        if pkg_folder:
-            self._ensure_ancestor_folders(pkg_folder, effective_root)
+        if pkg_folder: self._ensure_ancestor_folders(pkg_folder, effective_root)
 
         if parsed.get("is_multi_package"):
             for pkg_name, pkg_data in parsed.get("packages", {}).items():
                 if not self.has(pkg_name):
                     pkg_data["folder_path"] = pkg_folder
-                    if norm_rel and not pkg_data.get("is_alias"):
-                        pkg_data["dir_namespace"] = norm_rel
+                    if norm_rel and not pkg_data.get("is_alias"): pkg_data["dir_namespace"] = norm_rel
                     self.register(pkg_data, f"{pkg_folder}/{pkg_name}" if pkg_folder else pkg_name)
             for inc in parsed.get("includes", []):
                 inc_path = os.path.normpath(os.path.join(base_dir, inc))
-                if os.path.exists(inc_path):
-                    self.load_legacy_manifest(inc_path, root_base_dir=effective_root)
+                if os.path.exists(inc_path): self.load_legacy_manifest(inc_path, root_base_dir=effective_root)
         else:
             pkg_name = parsed["name"]
             if not self.has(pkg_name):
                 parsed["folder_path"] = pkg_folder
-                if norm_rel:
-                    parsed["dir_namespace"] = norm_rel
+                if norm_rel: parsed["dir_namespace"] = norm_rel
                 self.register(parsed, norm_rel if norm_rel else pkg_name)
 
     def register_external_manifest(self, manifest_path: str, pkg_key: str) -> bool:

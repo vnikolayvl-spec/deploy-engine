@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, Label
+from lib.env.env_generator import EnvGenerator
 
 
 class PackageEnvPanel(Vertical):
@@ -38,6 +39,11 @@ class PackageEnvPanel(Vertical):
             self.src_path,
             override_paths=[self.dest_path, self.preset_path],
         )
+        self.gen_markers: Dict[int, str] = {
+            idx: str(e.get("default_value") or e.get("value") or "#GEN#").strip()
+            for idx, e in enumerate(self.entries)
+            if e.get("is_gen") or EnvGenerator.is_gen_marker(e.get("value")) or EnvGenerator.is_gen_marker(e.get("default_value"))
+        }
         self.approved_values: Dict[str, str] = {
             e["key"]: str(e.get("value", "")) for e in self.entries
         }
@@ -87,8 +93,21 @@ class PackageEnvPanel(Vertical):
                     req = entry.get("required_prompt", False)
                     has_p = entry.get("has_prompt", False)
                     is_auto = entry.get("is_auto", False)
+                    gen_marker = self.gen_markers.get(idx)
+                    is_pkg_gen = bool(gen_marker and EnvGenerator.is_pkg_gen_marker(gen_marker))
                     notice = entry.get("notice") or ""
-                    badge = " [❗ ОБЯЗАТЕЛЬНО]" if req else (" [АВТО]" if is_auto else (" [PROMPT]" if has_p else ""))
+                    if req:
+                        badge = " [❗ ОБЯЗАТЕЛЬНО]"
+                    elif is_pkg_gen:
+                        badge = " [ГЕНЕРАЦИЯ ПАКЕТА]"
+                    elif gen_marker:
+                        badge = " [ГЕНЕРАЦИЯ]"
+                    elif is_auto:
+                        badge = " [АВТО]"
+                    elif has_p:
+                        badge = " [PROMPT]"
+                    else:
+                        badge = ""
                     hint = f" ({notice})" if notice else ""
                     with Horizontal(classes="env_compact_row"):
                         yield Label(
@@ -99,8 +118,16 @@ class PackageEnvPanel(Vertical):
                             value=str(entry.get("value", "")),
                             placeholder=str("#AUTO# — автоопределение" if is_auto else (entry.get("default_value") or notice or "Введите значение...")),
                             id=f"pkg_env_inp_{self.safe_pkg}_{idx}",
-                            classes="env_compact_input",
+                            classes="env_compact_input_gen" if gen_marker else "env_compact_input",
                         )
+                        if gen_marker:
+                            yield Button(
+                                "🔄",
+                                variant="default",
+                                id=f"btn_pkg_gen_{self.safe_pkg}_{idx}",
+                                classes="btn_env_gen",
+                                disabled=is_pkg_gen,
+                            )
             with Horizontal(classes="env_inline_footer"):
                 yield Label("", id=f"env_status_lbl_{self.safe_pkg}", classes="env_inline_status")
                 yield Button(
@@ -144,7 +171,7 @@ class PackageEnvPanel(Vertical):
         if missing_req:
             status_lbl.update("❗ Заполните все поля [❗ ОБЯЗАТЕЛЬНО] без дефолта для продолжения")
         else:
-            status_lbl.update("💡 Проверьте значения и нажмите «Принять .env»")
+            status_lbl.update("💡 Проверьте значения (🔄 — генерация) и нажмите «Принять .env»")
 
         if self.locked:
             self.display = False
@@ -168,6 +195,17 @@ class PackageEnvPanel(Vertical):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id or ""
+        gen_prefix = f"btn_pkg_gen_{self.safe_pkg}_"
+        if btn_id.startswith(gen_prefix):
+            try:
+                idx = int(btn_id[len(gen_prefix) :])
+                marker = self.gen_markers.get(idx, "#GEN#")
+                new_val, ok = EnvGenerator.resolve_marker(marker)
+                if ok:
+                    self.query_one(f"#pkg_env_inp_{self.safe_pkg}_{idx}", Input).value = new_val
+            except Exception:
+                pass
+            return
         if btn_id == f"btn_env_approve_{self.safe_pkg}":
             cur_vals = self._collect_current_values()
             if self._has_missing_required(cur_vals):

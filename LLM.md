@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 3.1.1) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 3.2.0) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -9,13 +9,15 @@
 1. **Строго 1 класс на файл**: каждый `.py` файл содержит не более одного класса (либо чистые функции-утилиты, если класса нет).
 2. **Максимум 300 строк на файл**: ни один `.py` файл не должен превышать 300 строк кода.
 3. **Полноширинные иконки в TUI (`East_Asian_Width = W`)**: запрещено использовать составные эмодзи с `U+FE0F` и узкой шириной `N`. Используются только полноширинные символы (`❗`, `🔧`, `🔄`, `🧹`, `🔒`, `⏰`, `💡`, `✅`, `❌`, `📦`, `📋`, `🚀`, `⏳`).
-4. **Универсальные русские хоткеи**: все горячие клавиши в TUI и модальных окнах поддерживают маппинг `ЙЦУКЕН <-> QWERTY` (`q-q` / `й-й`, `e` / `у`).
+4. **Универсальные русские хоткеи**: все горячие клавиши в TUI и модальных окнах поддерживают маппинг `ЙЦУКЕН <-> QWERTY` (`q-q` / `й-й`, `e` / `у`, `y`/`н`, `n`/`т`).
 5. **Безопасность и идемпотентность**:
-   - Запрещено вызывать `rm` в хуках манифеста (`pre_install`, `post_install`, `pre_uninstall`, `post_uninstall`).
+   - Запрещено вызывать `rm` напрямую в хуках манифеста (`pre_install`, `post_install`, `pre_uninstall`, `post_uninstall`).
+   - Скрипты, вызываемые из хуков, проверяются статическим аудитором (`HookScriptAuditor`, в TUI — `HookAuditModal`) и выполняются под runtime PATH-обёрткой `RmGuardRunner` (логирует все вызовы `rm` и блокирует удаление системных корней и путей глубиной `< 2` с LIFO-откатом; в неинтерактивном режиме выполнение разрешается под защитой обёртки).
    - Любая транзакция установки поддерживает атомарный LIFO-откат (`TransactionManager`) при ошибке или `Ctrl+C`.
    - Юниты `data` (`/var/lib/de_<pkg>`) никогда не перезаписываются при переустановке.
    - Юниты `env` (`/etc/default/de_<pkg>/<pkg>.env`) обновляются неразрушающим образом (`EnvUpsertManager`), сброс — только по `--clean-env`.
    - Уже установленные зависимости (`requires`) автоматически пропускаются при `install` и `reinstall` (`DependencyGraph.resolve_install_order`).
+   - Токены доступа к репозиториям никогда не хранятся в `repos.json` (только имя переменной окружения `token_env`); загружаемые `.depkg` обязательно проверяются по `sha256` до безопасной staging-распаковки.
 
 ---
 
@@ -25,7 +27,7 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (3.1.1)
+├── VERSION.txt                # Номер версии (3.2.0)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
@@ -57,7 +59,8 @@ deploy-engine/
         ├── utils.py           # Проверка прав root, авторазвертывание .venv для Textual и маппинг хоткеев
         ├── core/
         │   ├── engine.py                    # Главный фасад оркестратора (Engine)
-        │   ├── cli_dispatcher.py            # Диспетчер CLI-команд (version, upgrade, config --show, точечные юниты)
+        │   ├── package_staging_helper.py    # Staging-распаковка .depkg/repo-пакетов, снимок manifest.json и unit_hashes
+        │   ├── cli_dispatcher.py            # Диспетчер CLI-команд (version, upgrade, config --show/--apply, repo, update)
         │   ├── version_utils.py             # SemVer-утилиты, проверка ограничений requires и min_engine_version
         │   ├── upgrade_manager.py           # Менеджер SemVer-обновлений (upgrade [pkg|all]) с автобэкапом
         │   ├── execution_context.py         # Контекст выполнения, потоковый запуск процессов, статусы пакетов и фазы активности
@@ -68,13 +71,20 @@ deploy-engine/
         │   ├── dependency_cycle_error.py    # Ошибка циклической зависимости
         │   └── rollback_error.py            # Ошибка отката транзакции
         ├── discovery/
-        │   ├── directory_crawler.py         # Терминальный обходчик дерева пакетов (игнорирует _*)
+        │   ├── archive_package_loader.py    # Индексация без распаковки и безопасная staging-распаковка .depkg / .tar.gz
+        │   ├── directory_crawler.py         # Обходчик дерева папок и пакетных архивов (игнорирует _*)
         │   ├── category_manifest_parser.py  # Парсер category.json
-        │   ├── manifest_parser.py           # Парсер и нормализатор manifest.json
+        │   ├── manifest_parser.py           # Парсер и нормализатор manifest.json (включая on_env_change, unit_effects)
         │   ├── name_collision_resolver.py   # Разрешение имен, пространств имен и алиасов по имени папки
         │   ├── package_cache_manager.py     # Кэширование реестра в packages.json с TTL 60 минут
-        │   ├── package_registry.py          # Центральный реестр пакетов, категорий и подсказок похожих имен (suggest_similar)
+        │   ├── package_registry.py          # Центральный реестр пакетов, архивов, категорий и подсказок (suggest_similar)
         │   └── target_validator.py          # Валидация целей и мягкие предупреждения о ненайденных пакетах
+        ├── repo/
+        │   ├── repo_config_store.py         # Управление repos.json и путями кэша (токены только через token_env)
+        │   ├── github_release_client.py     # Клиент HTTP и GitHub Releases API (ETag/304, Bearer <ENV>, способы А и Б)
+        │   ├── repo_index_builder.py        # Генератор статического index.json (repo build, sha256, patches[])
+        │   ├── repo_manager.py              # Обновление кэша, SemVer/priority резолвер и SHA-256 верификация .depkg
+        │   └── repo_cli.py                  # Обработчик CLI-команд repo add|list|remove|build и update
         ├── dependencies/
         │   ├── dependency_graph.py          # Топологическая сортировка зависимостей и фильтрация установленных (resolve_install_order)
         │   ├── system_pkg_manager.py        # Пакетная установка системных зависимостей через провайдер ОС
@@ -97,15 +107,19 @@ deploy-engine/
         │   ├── env_generator.py             # Генератор #GEN:...# и безопасное раскрытие #SKIP#
         │   ├── env_parser.py                # Парсер .env с сохранением комментариев, инлайн-комментариев, #AUTO#, #GEN#, #SKIP#
         │   ├── env_inspector.py             # Команда config <pkg> --show [--json] [--reveal]
+        │   ├── env_reload_service.py        # Live-применение .env (--apply) и политика on_env_change (systemd / launchd .plist)
         │   ├── secret_masker.py             # Маскирование секретов в логах и таблицах
         │   ├── env_upsert_manager.py        # Неразрушающий upsert .env с переносом комментариев, пресетами и генерацией #GEN#
-        │   ├── env_config_editor.py         # Команда deploy-engine config <pkg> [--preset] (vim -> vi -> nano)
-        │   └── env_confirmation_gate.py     # Барьер обязательного подтверждения .env до установки (с поддержкой #SKIP#)
+        │   ├── env_config_editor.py         # Команда deploy-engine config <pkg> [--preset] [--no-apply] (vim -> vi -> nano)
+        │   └── env_confirmation_gate.py     # Барьер подтверждения .env с интерактивным #GEN# и поддержкой #SKIP#
         ├── lifecycle/
         │   ├── hook_context.py              # Интерполяция макросов ({{SYS_BIN}}, {{ENV_DIR}}, {{DATA_DIR}}, {{OPT_DIR}})
-        │   └── hook_executor.py             # Выполнение хуков с блокировкой rm в манифестах
+        │   ├── hook_script_auditor.py       # Статический аудитор скриптов хуков на rm / find -delete / shutil.rmtree
+        │   ├── rm_guard_runner.py           # Runtime PATH-обёртка rm (логирование и блокировка системных путей / depth < 2)
+        │   └── hook_executor.py             # Выполнение хуков с запретом прямого rm и защитой RmGuardRunner
         ├── state/
-        │   ├── state_repository.py          # Управление state.json (с manifest_path и version_history)
+        │   ├── state_repository.py          # Управление state.json (manifest_path, unit_hashes, source, version_history)
+        │   ├── unit_hash_calculator.py      # Детерминированный расчёт SHA-256 по юнитам (фундамент .depatch)
         │   ├── package_inspector.py         # Инспекция пакетов (list, info, SemVer-статусы, логи install_DATE.log)
         │   └── backup_manager.py            # Версионированные бэкапы и восстановление (backup / restore)
         ├── remote/
@@ -117,9 +131,10 @@ deploy-engine/
             ├── plan_executor.py             # Построение порядка вкладок и выполнение плана (включая __unit_updates__)
             ├── package_tree.py              # Дерево пакетов, бэкапов, web-юнитов, SemVer-бейджей и выбора юнитов
             ├── plan_preview.py              # Виджет предпросмотра плана развертывания
-            ├── env_editor_modal.py          # Компактное модальное окно редактирования .env [E] (пресет / применить в системный)
-            ├── package_env_panel.py         # Встроенная панель обязательного подтверждения .env на вкладке пакета
-            ├── execution_modal.py           # Многовкладочное окно выполнения с барьером .env, очисткой логов, временем и спиннером
+            ├── hook_audit_modal.py          # Модальное окно подтверждения скриптов хуков с rm (поддержка ЙЦУКЕН)
+            ├── env_editor_modal.py          # Компактное модальное окно редактирования .env [E] (кнопка 🔄 #GEN# и on_env_change)
+            ├── package_env_panel.py         # Встроенная панель подтверждения .env на вкладке пакета (кнопка 🔄 #GEN#)
+            ├── execution_modal.py           # Многовкладочное окно выполнения с барьерами .env и HookAuditModal
             ├── package_details_modal.py     # Карточка пакета (инфо, лог установки, статус/логи службы)
             └── styles.py                    # Таблица стилей CSS для Textual
 ```
@@ -129,17 +144,23 @@ deploy-engine/
 ## 🔑 Ключи запуска (`main.py`) и переменные ENV
 
 ### Ключи командной строки
-- **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `tui`, `version`, `help`) и цели (`<pkg>` или `<pkg>:<unit>`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v3.1.1`).
+- **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v3.2.0`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
-- **`--preset`**: открыть/показать пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).
+- **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).
 - **`--show`**: показать таблицу или JSON развернутых значений `.env` с учетом `#AUTO#` и источников (для `config`).
 - **`--reveal`**: показать секреты без маскирования (вместе с `config --show`).
+- **`--apply`**: применить `.env` к системе и выполнить политику `on_env_change` без переустановки пакета (для `config`).
+- **`--no-apply`**: отключить запрос на применение изменений и перезапуск службы после закрытия редактора (`config`).
+- **`--tag <ТЕГ>`**: тег GitHub Release (по умолчанию `repo`, для `repo add` / `repo build`).
+- **`--priority <N>`**: приоритет источника репозитория при равенстве SemVer (по умолчанию `100`, для `repo add`).
+- **`--token-env <VAR>`**: имя переменной окружения с токеном доступа (для приватных репозиториев; сырые токены отвергаются).
+- **`--base-url <URL>`**: базовый URL для ссылок в `index.json` (для `repo build`).
 - **`--only <u1,u2>`**: точечное обновление выбранных юнитов через запятую.
 - **`--unit-type <ТИП>`**: точечное обновление юнитов указанного типа (`web`, `file`, `script`, `unit`, `env`, `data`, `symlink`).
 - **`--with-hooks`**: запускать `post_install` хуки также при точечном обновлении отдельных юнитов.
-- **`--manifest`, `-m <ПУТЬ>`**: путь к `manifest.json` или папке пакетов.
+- **`--manifest`, `-m <ПУТЬ>`**: путь к `manifest.json`, архиву `.depkg`/`.tar.gz` или папке пакетов.
 - **`--packages-dir`, `-d <ПУТЬ>`**: корневая директория дерева пакетов.
 - **`--comment`, `-c <ТЕКСТ>`**: комментарий к бэкапу (`backup`).
 - **`--backup`, `-b <СЕЛЕКТОР>`**: номер, штамп времени или имя архива для `restore`.
@@ -153,12 +174,12 @@ deploy-engine/
 - **`--remote`, `-r [user@]host[:port]`**: удаленное выполнение по SSH.
 - **`--remote-dir <ПУТЬ>`**: каталог `deploy-engine` на удаленном сервере (по умолчанию `/opt/de_deploy-engine`).
 - **`--config <ФАЙЛ>`**: путь к кастомному `.env` файлу движка.
-- **`--yes`, `-y`**: неинтерактивный режим CLI без запросов `/dev/tty` (останавливает установку при незаполненных обязательных `{{PROMPT:...}}` без дефолта; `#SKIP#` считается явным пропуском).
+- **`--yes`, `-y`**: неинтерактивный режим CLI (автогенерация `#GEN#`, дефолты `.env`, хуки с `rm` выполняются под защитой `RmGuardRunner`).
 - **`--json`**: вывод в формате JSON.
 - **`--verbose`, `-v`**: подробный отладочный вывод.
 
 ### Переменные окружения (`ENV`)
-- `DE_CONFIG_FILE` — путь к кастомному `.env` конфигурации движка.
+- `DE_CONFIG_PATH` — путь к кастомному `.env` конфигурации движка.
 - `DE_NONINTERACTIVE` — неинтерактивный режим (`1` / `true`).
 - `DE_DATA_DIR` — каталог данных движка (`/var/lib/de_deploy-engine`).
 - `DE_PACKAGES_DIR` — каталог пакетов (`/var/lib/de_deploy-engine/packages` или `./packages`).
@@ -172,3 +193,7 @@ deploy-engine/
 - `DE_STATE_DIR` — путь к каталогу состояния (`#AUTO#`: `/var/lib` / `~/.local/state/deploy-engine`).
 - `DE_OPT_DIR` — путь к каталогу рабочих файлов пакетов (`#AUTO#`: `/opt` / `~/.local/opt`).
 - `DE_VENV_PATH` — путь к виртуальному окружению Python (`#AUTO#`: `/opt/de_deploy-engine/files/.venv` или `./.venv`).
+- `DE_REPOS_FILE` — путь к файлу конфигурации репозиториев (`repos.json`).
+- `DE_REPOS_CACHE_DIR` — каталог кэша индексов и `.depkg` репозиториев (`/var/cache/de_deploy-engine/repos`).
+- `DE_GITHUB_API_BASE` — базовый URL GitHub Releases API (`https://api.github.com`).
+- `DE_GITHUB_WEB_BASE` — базовый URL прямых загрузок GitHub Releases (`https://github.com`).

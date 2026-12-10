@@ -147,12 +147,32 @@ class EnvConfirmationGate:
                 req = bool(entry.get("required_prompt"))
                 is_auto = bool(entry.get("is_auto"))
                 is_skip = bool(entry.get("is_skip"))
-                is_gen = bool(entry.get("is_gen"))
+                is_gen = bool(entry.get("is_gen")) or EnvGenerator.is_gen_marker(val)
                 notice = entry.get("notice") or ""
                 if req and not val:
                     while not val:
                         hint = f" ({notice})" if notice else ""
                         val = input_fn(f"   ❗ [ОБЯЗАТЕЛЬНО] {key}{hint} (или #SKIP#): ").strip()
+                elif EnvGenerator.is_gen_marker(val):
+                    hint = f" ({notice})" if notice else ""
+                    if EnvGenerator.is_pkg_gen_marker(val):
+                        custom = input_fn(
+                            f"   🔧 [ГЕНЕРАЦИЯ ПАКЕТА] {key}{hint} ({val}) — Enter оставить генератору пакета или введите своё: "
+                        ).strip()
+                        if custom:
+                            val = custom
+                    else:
+                        custom = input_fn(
+                            f"   🔑 [ГЕНЕРАЦИЯ] {key}{hint} ({val}) — Enter сгенерировать или введите своё значение: "
+                        ).strip()
+                        if custom:
+                            val = custom
+                        else:
+                            gen_val, ok_gen = EnvGenerator.resolve_marker(val)
+                            if ok_gen:
+                                val = gen_val
+                                preview = engine.env_manager.masker.mask_value(key, val)
+                                engine.context.log(f"      ✅ Сгенерировано {key} = {preview}")
                 else:
                     tag = " [АВТО]" if is_auto else (" [ПРОПУЩЕНО]" if is_skip else (" [ГЕНЕРАЦИЯ]" if is_gen else ""))
                     shown = val if val else '""'

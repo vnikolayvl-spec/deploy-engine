@@ -1,0 +1,33 @@
+[v3.2.0] - 2026-12-09
+- Реализована двухконтурная защита `rm` в скриптах, вызываемых из хуков (`HookScriptAuditor`, `RmGuardRunner`, `HookAuditModal`): статический предполётный аудит с подтверждением в интерактивном CLI/TUI, разрешение под защитой PATH-обёртки в неинтерактивном режиме, логирование всех вызовов `rm` и безусловная блокировка системных каталогов и путей глубиной `< 2` с атомарным LIFO-откатом.
+- Реализовано интерактивное поведение `#GEN#`/`#GEN:...#` в CLI (`EnvConfirmationGate`) и TUI (`PackageEnvPanel`, `EnvEditorModal` с кнопкой `🔄`), при тихой автогенерации в `--yes`/non-TTY и сохранении существующих значений при обновлении.
+- Добавлено live-применение `.env` без переустановки (`EnvReloadService`, `deploy-engine config <pkg> --apply`, предложение применения после редактирования, `--no-apply`) и декларативная политика `on_env_change` (`restart`/`reload`/`apply`/`command`/`none`, пересборка `.plist` на macOS `launchd`).
+- Добавлена поддержка пакетных архивов `.depkg` и `.tar.gz` (`ArchivePackageLoader`, `PackageStagingHelper`): индексация без распаковки, безопасная staging-распаковка с защитой от path-traversal/symlink-escape и локальный снимок `manifest.json` в `/var/lib/de_<pkg>/manifest.json`.
+- Реализована подсистема мульти-источниковых репозиториев (`lib/repo/*`): `repos.json`, единый `index.json`, `ETag`-кэш, обязательная проверка `sha256`, адаптер GitHub Releases API (способы А и Б, токен только из `ENV`), разрешение конфликтов по SemVer и приоритету, команды `repo add|list|remove|build` и `update`.
+- Заложен фундамент под инкрементальные патчи `.depatch`: хранение `unit_hashes` (`UnitHashCalculator`) в `state.json`, поддержка `unit_effects` в манифестах и поле `patches: []` в `index.json`.
+
+[v3.1.1] - 2026-11-27
+- Исправлен приоритет запуска в `scripts/deploy-engine.sh` и `scripts/deploy-ui.sh`: при запуске из распакованного каталога/репозитория приоритетно используется локальный `../files/main.py`, чтобы самообновление не запускало старое ядро из `/opt/de_deploy-engine/files`.
+- В `EnvInspector` (`files/lib/env/env_inspector.py`) добавлен фолбек-парсер текстового вывода `KEY=VALUE` для `<pkg> --show-config` (с приоритетом секции `#AUTO#`) и корректная обработка не-JSON ответов без сырого `JSONDecodeError`.
+- В `EnvWebService` (`web/env_service.py`), `EngineBridge` (`web/engine_bridge.py`) и `PackageDetailsModal.tsx` исправлен разбор строк `.env` с комментариями/пустыми строками и `{{PROMPT:...}}`, добавлен фолбек редактирования системного `.env` / пресета при отсутствии шаблона в репозитории и применен `apply_preset_to_system_env` (с бэкапом `.de_bak` и выводом предупреждений).
+
+[v3.1.0] - 2026-11-27
+- Добавлен нативный веб-модуль для панели `de-web` (`web/web.json` `schema_version: 2`, `web/ui.js`, исходники `web-src/`), подключенный в `manifest.json` как юнит `"type": "web"` (`/opt/de_deploy-engine/web`).
+- Реализован модульный Python-бэкенд (`web/api.py`, `web/engine_bridge.py`, `web/env_service.py`, `web/job_store.py`, `web/job_worker.py`) с серверной проверкой ACL (`view`, `plan.execute`, `sandbox.run`, `env.read`, `env.write`, `env.reveal`, `service.control`, `backup.manage`, `repo.sync`, `jobs.cancel`, `logs.read`).
+- Реализовано фоновое выполнение планов в отдельном процессе (`JobWorker`) с живыми потоковыми NDJSON-логами (общая вкладка и вкладки по пакетам), статусами пакетов в реальном времени, блокировкой параллельных live-задач, безопасной отменой через `SIGINT` (атомарный `LIFO`-откат `TransactionManager`) и постоянной историей запусков.
+- Реализована поддержка режимов локального хоста (`Live`), `Sandbox` (`debian`, `ubuntu`, `alpine`, `arch`, `fedora`, `macos`) и `Dry-Run`, дерева пакетов с точечным обновлением юнитов (`web`, `files`, `unit`, `script`, `env`, `symlink` + `--with-hooks`), обновления репозитория `deploy-packages` (`git pull --ff-only` + `scan`), инспектора `.env` (`--show` с маскированием секретов) и мастера обязательного подтверждения `.env` до запуска (`#AUTO#`, `#GEN#`, `#SKIP#`).
+- Добавлены автотесты `tests/test_web_module.py`, обновлены `README.md`, `LLM.md`, `VERSION.txt` и `manifest.json`.
+
+[v3.0.0] - 2026-11-27
+- Повышена версия движка до `3.0.0` (`VERSION.txt`, `manifest.json`), добавлены CLI-команда `version`, флаг `--version` / `-V` (с поддержкой `--json`) и отображение версии в заголовке TUI.
+- Реализован детерминированный порядок установки пакетов в `DependencyGraph`: жесткие зависимости `requires` с проверкой SemVer-ограничений (`>=`, `<=`, `>`, `<`, `==`, `!=`, `~=`), мягкий порядок `"after"` (применяется только к пакетам из текущего плана, без циклов) и сохранение порядка аргументов CLI.
+- Добавлено SemVer-версионирование пакетов (`lib/core/version_utils.py`, `lib/core/upgrade_manager.py`): проверка `min_engine_version`, запись `version_history` в `state.json`, статус обновлений в `list` / `info` / TUI и команда `upgrade [pkg|all]` с автоматическим бэкапом перед обновлением.
+- Изменен порядок выбора консольного редактора в `EnvConfigEditor` на `("vim", "vi", "nano")`.
+- Исправлено затирание комментариев и инлайн-комментариев в `EnvParser` и `EnvUpsertManager` (перенос комментариев над новыми переменными при неразрушающем upsert).
+- Реализован параметризованный генератор `#GEN:...#` (`#GEN#`, `token`, `hex`, `pass`, `pass_strong`, `uuid`, `b64`, `port:MIN-MAX`) с транзитом доменных маркеров `#GEN:pkg:<name>#` в пакет (`lib/env/env_generator.py`).
+- Добавлен безопасный маркер пропуска `#SKIP#`: удовлетворяет обязательный `{{PROMPT:...}}`, сохраняется как `#SKIP#` в пресете и материализуется в системный `.env` как `KEY=""  # #SKIP#`.
+- Добавлена команда `deploy-engine config <pkg> --show [--json] [--reveal] [--preset]` (`lib/env/env_inspector.py`) для просмотра развернутых значений `#AUTO#` с опросом `<pkg> --show-config --json` и маскированием секретов.
+- Добавлен нативный юнит `"type": "web"` (`{{OPT_DIR}}/de_<pkg>/web`, режим `0755`, проверка `web.json`, иконка `🌐 Web:` в TUI).
+- Реализовано точечное обновление отдельных юнитов (`<pkg>:<unit>`, `--only`, `--unit-type`, `--with-hooks`, выбор юнитов по `Space` в TUI) с пропуском `post_install` по умолчанию и мягким `systemctl daemon-reload` для служб/таймеров (`lib/installer/selective_unit_runner.py`).
+- Добавлено сохранение состояния дерева TUI (`lib/ui/tree_state_keeper.py`): раскрытые ветки, курсор и прокрутка сохраняются при пересборке `InfrastructureTree`.
+- Обновлены `README.md`, `LLM.md` и добавлены комплексные тесты `tests/test_deploy_engine_v3.py` и `tests/test_deploy_engine_v3_units.py`.

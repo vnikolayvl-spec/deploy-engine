@@ -7,11 +7,12 @@ from typing import List, Optional, Union
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.execution_context import ExecutionContext
 from lib.lifecycle.hook_context import HookContext
+from lib.lifecycle.rm_guard_runner import RmGuardRunner
 from lib.providers.base_provider import BaseEnvironmentProvider
 
 
 class HookExecutor:
-    """Исполнитель хуков жизненного цикла пакета с поддержкой провайдера окружения и полным запретом rm."""
+    """Исполнитель хуков жизненного цикла пакета с провайдером ОС, запретом прямого rm и runtime rm-обёрткой."""
 
     MANIFEST_HOOKS = {"pre_install", "post_install", "pre_uninstall", "post_uninstall"}
 
@@ -57,7 +58,7 @@ class HookExecutor:
     ) -> bool:
         """
         Запускает хук (pre_install, post_install, pre_uninstall, post_uninstall).
-        В хуках манифеста использование команды rm запрещено.
+        В хуках манифеста прямое использование rm запрещено, а дочерние скрипты выполняются под защитой RmGuardRunner.
         """
         if not command_or_script:
             return True
@@ -91,12 +92,21 @@ class HookExecutor:
 
             self.context.log(f"🔧 Выполнение {hook_name} ({clean_pkg}): {rendered_cmd}")
             try:
-                ret = self.context.run_logged_subprocess(
-                    rendered_cmd,
-                    shell=True,
-                    cwd=pkg_dir,
-                    env=hook_env,
-                )
+                if is_manifest_hook:
+                    with RmGuardRunner.guard_env(hook_env, clean_pkg, log_fn=self.context.log) as guarded_env:
+                        ret = self.context.run_logged_subprocess(
+                            rendered_cmd,
+                            shell=True,
+                            cwd=pkg_dir,
+                            env=guarded_env,
+                        )
+                else:
+                    ret = self.context.run_logged_subprocess(
+                        rendered_cmd,
+                        shell=True,
+                        cwd=pkg_dir,
+                        env=hook_env,
+                    )
                 if ret != 0:
                     return False
             except subprocess.CalledProcessError as err:

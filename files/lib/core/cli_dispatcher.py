@@ -1,7 +1,7 @@
 """
-Диспетчер CLI-команд Deploy Engine v3.0.0:
-обрабатывает --version, upgrade, config --show, точечные юниты <pkg>:<unit> / --only / --unit-type
-и стандартные операции (install, uninstall, reinstall, backup, restore, list, info, scan, completion, help).
+Диспетчер CLI-команд Deploy Engine v3.2.0:
+обрабатывает --version, upgrade, config --show/--apply, repo add/list/remove/build, update,
+точечные юниты <pkg>:<unit> / --only / --unit-type и стандартные операции.
 """
 import argparse
 import json
@@ -13,10 +13,13 @@ from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.engine import Engine
 from lib.core.execution_context import ExecutionContext
 from lib.core.version_utils import get_engine_version
+from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.env.env_config_editor import EnvConfigEditor
 from lib.env.env_inspector import EnvInspector
+from lib.env.env_reload_service import EnvReloadService
 from lib.installer.selective_unit_runner import SelectiveUnitRunner
 from lib.remote.remote_deployer import RemoteDeployer
+from lib.repo.repo_cli import RepoCliHandler
 from lib.state.package_inspector import PackageInspector
 from lib.utils import check_root
 
@@ -63,7 +66,7 @@ def load_engine_sources(
 def _dispatch_config(engine: Engine, targets: List[str], args: argparse.Namespace) -> None:
     if not targets:
         raise DeployEngineError(
-            "Укажите имя пакета (например: deploy-engine config <пакет> [--preset] [--show] [--reveal])."
+            "Укажите имя пакета (например: deploy-engine config <пакет> [--preset] [--show] [--reveal] [--apply])."
         )
     if getattr(args, "show_config", False):
         inspector = EnvInspector(engine)
@@ -83,19 +86,38 @@ def _dispatch_config(engine: Engine, targets: List[str], args: argparse.Namespac
             print("\n\n".join(inspector.format_table(r) for r in reports))
         return
 
+    if getattr(args, "apply_env", False):
+        if not args.dry_run and engine.provider.requires_root():
+            check_root()
+        reloader = EnvReloadService(engine)
+        results = [reloader.apply_env_and_reload(t, from_preset=bool(args.preset)) for t in targets]
+        if args.json_output:
+            payload = results[0] if len(results) == 1 else results
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+
+    apply_after = False if getattr(args, "no_apply_env", False) else None
     editor = EnvConfigEditor(engine)
     for target in targets:
-        editor.open_config(target, preset=bool(args.preset))
+        editor.open_config(target, preset=bool(args.preset), apply_after=apply_after)
 
 
 def _dispatch_install_or_reinstall(
     engine: Engine, action: str, targets: List[str], args: argparse.Namespace
 ) -> None:
+    resolved_targets: List[str] = []
+    for tok in targets:
+        if ArchivePackageLoader.is_archive_filename(tok) and os.path.isfile(tok):
+            engine.load_manifest_recursive(tok)
+            resolved_targets.extend(engine.infer_targets_from_manifest(tok))
+        else:
+            resolved_targets.append(tok)
+
     only_units = getattr(args, "only_units", None)
     unit_type = getattr(args, "unit_type", None)
     with_hooks = bool(getattr(args, "with_hooks", False))
     full_pkgs, unit_map = SelectiveUnitRunner.split_targets_and_units(
-        targets, only_units=only_units, unit_type=unit_type
+        resolved_targets, only_units=only_units, unit_type=unit_type
     )
     for pkg_q, u_names in unit_map.items():
         engine.update_units(pkg_q, unit_names=u_names or None, unit_type=unit_type, with_hooks=with_hooks)
@@ -128,6 +150,12 @@ def dispatch_cli(
         return
 
     engine = Engine(context)
+    if action == "repo":
+        RepoCliHandler.handle_repo(engine, targets, args)
+        return
+    if action == "update":
+        RepoCliHandler.handle_update(engine, args)
+        return
     targets, scanned_count = load_engine_sources(engine, args, action, targets)
 
     if action == "completion":

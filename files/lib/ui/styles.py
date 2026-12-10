@@ -246,4 +246,52 @@ PackageDetailsModal, ExecutionModal {
 #pkg_modal_actions Button {
     margin-right: 1;
 }
+.env_compact_input_gen {
+    width: 42%;
+    height: 1;
+    border: none;
+    background: $panel;
+    padding: 0 1;
+    margin: 0 1 1 0;
+}
+.btn_env_gen {
+    min-width: 5;
+    width: 5;
+    height: 1;
+    border: none;
+    margin: 0 0 1 0;
+}
+HookAuditModal {
+    align: center middle;
+}
+#hook_audit_dialog {
+    width: 82%;
+    height: 75%;
+    border: thick $warning;
+    background: $panel;
+    padding: 1 2;
+}
+#hook_audit_title {
+    color: $warning;
+    text-style: bold;
+    margin-bottom: 0;
+}
+#hook_audit_subtitle {
+    color: $text-muted;
+    margin-bottom: 1;
+}
+#hook_audit_scroll {
+    height: 1fr;
+    border: solid $warning;
+    background: $surface;
+    padding: 1;
+    margin-bottom: 1;
+}
+#hook_audit_buttons {
+    height: auto;
+    align: center middle;
+}
+#hook_audit_buttons Button {
+    margin-right: 1;
+}
 """

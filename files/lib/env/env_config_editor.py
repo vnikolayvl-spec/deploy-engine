@@ -105,8 +105,16 @@ class EnvConfigEditor:
                 return False
         return False
 
-    def open_config(self, pkg_query: str, preset: bool = False) -> bool:
-        """Открывает .env пакета в системном редакторе. Без --preset открывает системный .env, с --preset — пресет."""
+    def open_config(
+        self,
+        pkg_query: str,
+        preset: bool = False,
+        apply_after: Optional[bool] = None,
+        input_fn=None,
+    ) -> bool:
+        """Открывает .env пакета в системном редакторе; при изменении предлагает применить и перезапустить службу."""
+        from lib.env.env_reload_service import EnvReloadService
+
         clean_q = (pkg_query or "").strip()
         canonical_name, src_path, dest_path, preset_path = self._resolve_env_paths(clean_q)
         if not canonical_name:
@@ -163,10 +171,11 @@ class EnvConfigEditor:
             )
             return False
 
+        before_hash = EnvReloadService.file_sha256(target_file)
         self.engine.context.log(f"🔧 Открытие ({mode_label}): {target_file}")
         try:
             result = self._runner(editor_cmd + [target_file])
-            return getattr(result, "returncode", 0) == 0
+            ok = getattr(result, "returncode", 0) == 0
         except PermissionError:
             self.engine.context.log(
                 f"❗ Предупреждение: нет прав для запуска редактора над '{target_file}'. "
@@ -176,3 +185,29 @@ class EnvConfigEditor:
         except OSError as err:
             self.engine.context.log(f"❗ Предупреждение: не удалось запустить редактор '{' '.join(editor_cmd)}': {err}")
             return False
+
+        if not ok or apply_after is False:
+            return ok
+
+        after_hash = EnvReloadService.file_sha256(target_file)
+        changed = before_hash != after_hash
+        is_installed = bool(self.engine.state_repo.get_installed_package(canonical_name))
+        if not changed or not is_installed:
+            return ok
+
+        should_apply = apply_after is True
+        if apply_after is None:
+            can_prompt = (input_fn is not None or sys.stdin.isatty()) and not self.engine.context.non_interactive and not os.environ.get("DE_NONINTERACTIVE")
+            if can_prompt:
+                prompt_msg = f"👉 Файл .env пакета '{canonical_name}' изменён. Применить изменения и обновить службу? [Y/n]: "
+                if input_fn is not None:
+                    ans = input_fn(prompt_msg).strip().lower()
+                else:
+                    sys.stdout.write(prompt_msg)
+                    sys.stdout.flush()
+                    ans = sys.stdin.readline().strip().lower()
+                should_apply = ans not in ("n", "no", "н", "нет")
+
+        if should_apply:
+            EnvReloadService(self.engine).apply_env_and_reload(canonical_name, from_preset=preset)
+        return ok

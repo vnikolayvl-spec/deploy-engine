@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-main.py: Единая точка входа Deploy Engine v3.0.0 (CLI + TUI).
-- При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, help) работает как CLI.
+main.py: Единая точка входа Deploy Engine v3.2.0 (CLI + TUI).
+- При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, help) работает как CLI.
 - При запуске без CLI-команды или с флагом --tui (-u) открывает интерактивный TUI-интерфейс.
 - Обеспечивает сквозной перехват KeyboardInterrupt (Ctrl+C) с кодом выхода 130 без стектрейса.
 """
@@ -15,13 +15,14 @@ from lib.core.cli_dispatcher import dispatch_cli, load_engine_sources
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.engine import Engine
 from lib.core.execution_context import ExecutionContext
+from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.remote.remote_deployer import RemoteDeployer
 from lib.utils import bootstrap_gui
 
 VALID_ACTIONS = {
     "install", "uninstall", "reinstall", "upgrade",
     "backup", "restore", "list", "info", "config",
-    "completion", "scan", "tui", "version", "help",
+    "completion", "scan", "repo", "update", "tui", "version", "help",
 }
 
 
@@ -30,26 +31,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deploy-engine",
         description=(
-            "Deploy Engine v3.0.0: Модульный кроссплатформенный оркестратор пакетов.\n"
+            "Deploy Engine v3.2.0: Модульный кроссплатформенный оркестратор и пакетный менеджер.\n"
             "• Запуск без команды (или с флагом --tui) открывает интерактивный TUI-интерфейс.\n"
-            "• Запуск с командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan) работает в CLI-режиме."
+            "• Запуск с командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update) работает в CLI-режиме."
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    parser.add_argument("pos_args", nargs="*", help="Команда (install|uninstall|reinstall|upgrade|backup|restore|list|info|config|scan|tui) и цели (<pkg> или <pkg>:<unit>)")
+    parser.add_argument("pos_args", nargs="*", help="Команда (install|uninstall|reinstall|upgrade|backup|restore|list|info|config|scan|repo|update|tui) и цели")
     parser.add_argument("--version", "-V", dest="show_version", action="store_true", help="Показать версию Deploy Engine и выйти")
     parser.add_argument("--tui", "-u", dest="force_tui", action="store_true", help="Принудительно открыть интерактивный TUI-интерфейс")
     parser.add_argument("--info", "-i", dest="info_flag", nargs="?", const="__FLAG_ONLY__", default=None, help="Показать описание пакета, статус и пути установки")
-    parser.add_argument("--preset", dest="preset", action="store_true", help="Открыть/показать файл предустановки из внутреннего хранилища (для config)")
+    parser.add_argument("--preset", dest="preset", action="store_true", help="Открыть/показать/применить файл предустановки из внутреннего хранилища (для config)")
     parser.add_argument("--show", dest="show_config", action="store_true", help="Показать развернутую конфигурацию .env с актуальными подстановками #AUTO# (для config)")
     parser.add_argument("--reveal", dest="reveal", action="store_true", help="Показать секреты без маскирования (вместе с config --show)")
+    parser.add_argument("--apply", dest="apply_env", action="store_true", help="Применить .env к системе и выполнить политику on_env_change (для config)")
+    parser.add_argument("--no-apply", dest="no_apply_env", action="store_true", help="Не предлагать применять .env и перезапускать службу после закрытия редактора")
+    parser.add_argument("--tag", dest="repo_tag", default="repo", help="Тег GitHub Release (для repo add / repo build, по умолчанию repo)")
+    parser.add_argument("--priority", dest="repo_priority", type=int, default=100, help="Приоритет источника репозитория (для repo add, по умолчанию 100)")
+    parser.add_argument("--token-env", dest="token_env", default=None, help="Имя переменной окружения с токеном доступа (для приватных репозиториев)")
+    parser.add_argument("--base-url", dest="base_url", default=None, help="Базовый URL для ссылок в index.json (для repo build)")
     parser.add_argument("--only", dest="only_units", default=None, help="Точечное обновление выбранных юнитов через запятую (например: --only web,files)")
     parser.add_argument("--unit-type", dest="unit_type", default=None, help="Точечное обновление юнитов указанного типа (web, file, script, unit, env, data, symlink)")
     parser.add_argument("--with-hooks", dest="with_hooks", action="store_true", help="Выполнить post_install хуки даже при точечном обновлении отдельных юнитов")
     parser.add_argument("--comment", "-c", dest="comment", default="", help="Комментарий к создаваемому бэкапу (для команды backup)")
     parser.add_argument("--backup", "-b", dest="backup_selector", default=None, help="Номер (1, 2...), метка времени или имя архива для restore")
     parser.add_argument("--list", "-l", dest="list_backups", action="store_true", help="Показать список доступных бэкапов (для backup и restore)")
-    parser.add_argument("--manifest", "-m", dest="manifest", default=None, help="Путь к manifest.json пакета или к корневой папке дерева пакетов")
+    parser.add_argument("--manifest", "-m", dest="manifest", default=None, help="Путь к manifest.json, архиву .depkg/.tar.gz или папке дерева пакетов")
     parser.add_argument("--packages-dir", "-d", dest="packages_dir", default=None, help="Путь к папке-источнику дерева пакетов")
     parser.add_argument("--sandbox", dest="sandbox_os", nargs="?", const="auto", default=None, help="Тестовый режим песочницы (debian, ubuntu, alpine, arch, macos)")
     parser.add_argument("--sandbox-dir", dest="sandbox_dir", default=None, help="Путь к директории локальной песочницы (по умолчанию ./.de_sandbox)")
@@ -60,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--remote", "-r", dest="remote", default=None, help="Удаленный хост [user@]host[:port]")
     parser.add_argument("--remote-dir", dest="remote_dir", default=DEFAULT_REMOTE_ENGINE_DIR, help=f"Путь к deploy-engine на удаленном сервере (по умолчанию {DEFAULT_REMOTE_ENGINE_DIR})")
     parser.add_argument("--config", dest="config_file", default=None, help="Путь к кастомному env-файлу конфигурации движка")
-    parser.add_argument("--yes", "-y", dest="non_interactive", action="store_true", help="Неинтерактивный режим (значения .env по умолчанию)")
+    parser.add_argument("--yes", "-y", dest="non_interactive", action="store_true", help="Неинтерактивный режим (значения .env по умолчанию и автогенерация #GEN#)")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Вывод информации в формате JSON")
     parser.add_argument("--verbose", "-v", dest="verbose", action="store_true", help="Подробный отладочный вывод")
     return parser
@@ -106,9 +113,9 @@ def resolve_mode_and_targets(args: argparse.Namespace) -> Tuple[str, List[str]]:
                 remaining = remaining[1:]
         return "tui", ([] if action == "tui" else remaining)
 
-    if remaining and not args.manifest and not args.packages_dir:
+    if remaining and not args.manifest and not args.packages_dir and action not in ("repo", "update"):
         first = remaining[0]
-        if first.endswith(".json") and os.path.isfile(first):
+        if (first.endswith(".json") or ArchivePackageLoader.is_archive_filename(first)) and os.path.isfile(first):
             args.manifest = first
             remaining = remaining[1:]
         elif os.path.isdir(first) and (action == "scan" or len(remaining) > 1):

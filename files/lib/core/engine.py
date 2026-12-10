@@ -7,12 +7,14 @@ from typing import Any, Dict, List, Optional
 from lib.config import DATA_PREFIX, DEFAULT_PACKAGES_DIR, ENV_PREFIX, PACKAGES_CACHE_FILE, PACKAGES_DIR
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.execution_context import ExecutionContext
+from lib.core.package_staging_helper import PackageStagingHelper
 from lib.core.upgrade_manager import UpgradeManager
 from lib.core.version_utils import check_min_engine_version
 from lib.dependencies.dependency_graph import DependencyGraph
 from lib.dependencies.node_pkg_manager import NodePackageManager
 from lib.dependencies.python_pkg_manager import PythonPackageManager
 from lib.dependencies.system_pkg_manager import SystemPackageManager
+from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.discovery.package_registry import PackageRegistry
 from lib.discovery.target_validator import TargetValidator
 from lib.env.env_confirmation_gate import EnvConfirmationGate
@@ -22,9 +24,11 @@ from lib.installer.selective_unit_runner import SelectiveUnitRunner
 from lib.installer.transaction_manager import TransactionManager
 from lib.installer.unit_path_resolver import UnitPathResolver
 from lib.lifecycle.hook_executor import HookExecutor
+from lib.lifecycle.hook_script_auditor import HookScriptAuditor
 from lib.providers.base_provider import BaseEnvironmentProvider
 from lib.providers.provider_factory import EnvironmentProviderFactory
 from lib.providers.systemd_to_plist_converter import SystemdToPlistConverter
+from lib.repo.repo_manager import RepoManager
 from lib.state.backup_manager import BackupManager
 from lib.state.state_repository import StateRepository
 
@@ -42,18 +46,19 @@ class Engine:
         self.file_installer, self.env_manager, self.hook_executor = FileInstaller(self.context, self.txn, provider=self.provider), EnvUpsertManager(self.context, self.txn, provider=self.provider), HookExecutor(self.context, provider=self.provider)
         self.state_repo = StateRepository(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver)
         self.backup_manager = BackupManager(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver, state_repo=self.state_repo)
+        self.repo_manager = RepoManager(provider=self.provider)
         self.target_validator = TargetValidator(self.registry, self.context)
         self.files_to_deploy, self.sys_packages_to_install, self.active_packages, self.deployed_files_map = [], [], [], {}
 
     def configure_environment(self, sandbox: bool = False, sandbox_os: Optional[str] = None) -> None:
         self.context.sandbox = sandbox
-        if sandbox_os:
-            self.context.sandbox_os = sandbox_os
+        if sandbox_os: self.context.sandbox_os = sandbox_os
         self.provider = EnvironmentProviderFactory.create(self.context)
         for mgr in (self.sys_manager, self.path_resolver, self.file_installer, self.file_installer.data_installer, self.env_manager, self.hook_executor):
             mgr.provider = self.provider
         self.state_repo = StateRepository(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver)
         self.backup_manager.provider, self.backup_manager.state_repo = self.provider, self.state_repo
+        self.repo_manager = RepoManager(provider=self.provider)
 
     @property
     def packages(self) -> Dict[str, Dict[str, Any]]: return self.registry.packages
@@ -77,7 +82,8 @@ class Engine:
 
     def discover_packages(self, search_roots: Optional[List[str]] = None, force_rescan: bool = False) -> int:
         if search_roots:
-            valid_roots = [r for r in search_roots if os.path.exists(r)]
+            roots_in = [search_roots] if isinstance(search_roots, str) else list(search_roots)
+            valid_roots = [r for r in roots_in if os.path.exists(r)]
         else:
             valid_roots, seen_abs = [], set()
             for candidate in (PACKAGES_DIR, DEFAULT_PACKAGES_DIR, "packages", "deploy-packages", "deploy_packages", "deploy_packages/packages"):
@@ -86,7 +92,7 @@ class Engine:
                     if abs_c not in seen_abs and not any(abs_c.startswith(s + os.sep) for s in seen_abs):
                         valid_roots.append(candidate)
                         seen_abs.add(abs_c)
-        return self.registry.scan_directories(valid_roots, force_rescan=force_rescan)
+        return self.registry.scan_directories(valid_roots, force_rescan=force_rescan) + self.repo_manager.register_into_registry(self.registry)
 
     def load_manifest_recursive(self, manifest_or_dir: str) -> int:
         if os.path.isdir(manifest_or_dir): return self.discover_packages(search_roots=[manifest_or_dir], force_rescan=True)
@@ -95,16 +101,15 @@ class Engine:
 
     def infer_targets_from_manifest(self, manifest_path: str) -> List[str]:
         if not manifest_path or not os.path.isfile(manifest_path): return []
-        try: parsed = self.registry.parser.parse_file(manifest_path)
+        try: parsed = ArchivePackageLoader.read_manifest(manifest_path, self.registry.parser) if ArchivePackageLoader.is_archive_filename(manifest_path) else self.registry.parser.parse_file(manifest_path)
         except Exception: return []
-        if parsed.get("is_category") or parsed.get("is_folder_only"): return []
+        if not parsed or parsed.get("is_category") or parsed.get("is_folder_only"): return []
         if parsed.get("is_multi_package"):
             pkgs = parsed.get("packages", {})
             return [name for name, p in pkgs.items() if not p.get("is_alias")] or list(pkgs.keys())
         return [parsed["name"]] if parsed.get("name") else []
 
     def load_default_manifests(self) -> int: return self.discover_packages(force_rescan=True)
-
     def reset_queue(self) -> None:
         for lst in (self.files_to_deploy, self.sys_packages_to_install, self.active_packages, self.deployed_files_map): lst.clear()
 
@@ -113,8 +118,7 @@ class Engine:
         order, _ = self.dep_graph.resolve_install_order([target], is_installed_fn=self.state_repo.get_installed_package)
         for pkg_name in order:
             pkg = self.registry.get(pkg_name)
-            if pkg["name"] not in self.active_packages:
-                self.active_packages.append(pkg["name"])
+            if pkg["name"] not in self.active_packages: self.active_packages.append(pkg["name"])
             self.sys_packages_to_install.extend([sp for sp in self.sys_manager.resolve_for_platform(pkg.get("sys_packages", [])) if sp not in self.sys_packages_to_install])
             self.files_to_deploy.extend([f"{pkg['name']}:{u}" for u in pkg.get("units", {}) if f"{pkg['name']}:{u}" not in self.files_to_deploy])
         return order
@@ -126,15 +130,12 @@ class Engine:
 
     def _rollback_safely(self, reason_msg: str) -> None:
         self.context.log(f"{reason_msg}\n⏪ Запуск отката транзакции (LIFO)...")
-        try:
-            self.txn.rollback()
-            self.context.log("🔒 Откат транзакции завершен успешно.")
-        except Exception as rb_err:
-            self.context.log(f"❗ Ошибка при откате: {rb_err}")
+        try: self.txn.rollback(); self.context.log("🔒 Откат транзакции завершен успешно.")
+        except Exception as rb_err: self.context.log(f"❗ Ошибка при откате: {rb_err}")
 
     def install_packages(self, targets: List[str]) -> bool:
         """Транзакционная установка пакетов с предупреждением о ненайденных, пропуском установленных зависимостей и откатом."""
-        valid_targets = self.target_validator.filter_existing(targets, op_label="установки")
+        valid_targets = self.target_validator.filter_existing(PackageStagingHelper.resolve_direct_archive_targets(self, targets), op_label="установки")
         if not valid_targets: return False
         ordered_packages, skipped_deps = self.dep_graph.resolve_install_order(valid_targets, is_installed_fn=self.state_repo.get_installed_package)
         if skipped_deps: self.context.log(f"⏭ Зависимости уже установлены (пропуск): {', '.join(skipped_deps)}")
@@ -145,22 +146,24 @@ class Engine:
             ok_ver, ver_err = check_min_engine_version(pkg)
             if not ok_ver: raise DeployEngineError(ver_err)
         self.context.log(f"📋 Порядок установки пакетов: {' -> '.join(ordered_packages)}")
-        if not EnvConfirmationGate.confirm_in_cli(self, ordered_packages): return False
-        all_sys_pkgs: List[str] = []
-        for pkg_name in ordered_packages:
-            all_sys_pkgs.extend(self.sys_manager.resolve_for_platform(self.registry.get(pkg_name).get("sys_packages", [])))
-        if all_sys_pkgs: self.sys_manager.install_packages(all_sys_pkgs)
-        try:
-            for pkg_name in ordered_packages: self._install_single_package(pkg_name)
-            self.txn.commit()
-            self.context.log("🎉 Все пакеты успешно установлены!")
-            return True
-        except KeyboardInterrupt:
-            self._rollback_safely("\n❗ Установка прервана пользователем (Ctrl+C).")
-            raise
-        except Exception as err:
-            self._rollback_safely(f"💥 Сбой при установке пакетов: {err}")
-            raise DeployEngineError(f"Установка прервана: {err}")
+        with PackageStagingHelper.stage_packages(self, ordered_packages):
+            if not EnvConfirmationGate.confirm_in_cli(self, ordered_packages): return False
+            if not HookScriptAuditor.confirm_in_cli(self, ordered_packages, hook_names=("pre_install", "post_install")): return False
+            all_sys_pkgs: List[str] = []
+            for pkg_name in ordered_packages:
+                all_sys_pkgs.extend(self.sys_manager.resolve_for_platform(self.registry.get(pkg_name).get("sys_packages", [])))
+            if all_sys_pkgs: self.sys_manager.install_packages(all_sys_pkgs)
+            try:
+                for pkg_name in ordered_packages: self._install_single_package(pkg_name)
+                self.txn.commit()
+                self.context.log("🎉 Все пакеты успешно установлены!")
+                return True
+            except KeyboardInterrupt:
+                self._rollback_safely("\n❗ Установка прервана пользователем (Ctrl+C).")
+                raise
+            except Exception as err:
+                self._rollback_safely(f"💥 Сбой при установке пакетов: {err}")
+                raise DeployEngineError(f"Установка прервана: {err}")
 
     def _install_single_package(self, pkg_name: str) -> None:
         """Установка пакета: ENV -> файлы/скрипты/каталоги -> службы (systemd или launchd .plist) -> хуки."""
@@ -214,8 +217,8 @@ class Engine:
             if self.provider.uses_launchd_plist() and (service_units or timer_units):
                 for p_path in self.file_installer.install_launchd_plists(canonical_name, service_units, timer_units, static_env_vars, context_vars): _track_path(p_path, "plist")
             if pkg.get("post_install"): self.hook_executor.run_hook("post_install", pkg["post_install"], canonical_name, base_dir)
-            mf_path = pkg.get("manifest_path") or os.path.join(base_dir, "manifest.json")
-            self.state_repo.mark_installed(canonical_name, pkg.get("version", "1.0.0"), installed_files, pkg.get("namespace"), desc=pkg.get("desc", ""), manifest_path=mf_path)
+            mf_path, unit_hashes, src_label = PackageStagingHelper.finalize_state_metadata(self, pkg, base_dir, data_pkg_dir)
+            self.state_repo.mark_installed(canonical_name, pkg.get("version", "1.0.0"), installed_files, pkg.get("namespace"), desc=pkg.get("desc", ""), manifest_path=mf_path, unit_hashes=unit_hashes, source=src_label)
 
     def install_files(self) -> None:
         pkgs_in_queue = list(dict.fromkeys([f.split(":", 1)[0] for f in self.files_to_deploy if ":" in f])) or list(self.active_packages)
@@ -241,6 +244,8 @@ class Engine:
             raise DeployEngineError(f"Некорректное каноническое имя пакета для удаления: '{canonical_name}'")
 
         paths, state_entry = self.provider.get_paths(), self.state_repo.get_installed_package(canonical_name)
+        if not pkg_info and state_entry and state_entry.get("manifest_path") and self.registry.register_external_manifest(state_entry["manifest_path"], canonical_name):
+            pkg_info = self.registry.get(canonical_name); base_dir = pkg_info.get("base_dir", ".")
         raw_files = list(state_entry.get("files", []) if state_entry else [])
         for u_name, u_spec in (pkg_info.get("units", {}) if pkg_info else {}).items():
             _, dest, _, _ = self.path_resolver.resolve(canonical_name, u_name, u_spec, base_dir)
@@ -249,6 +254,7 @@ class Engine:
         if not state_entry and not pkg_info and not files_to_remove:
             self.context.log(f"\n🧹 Удаление пакета: {canonical_name}\n{self.target_validator.format_missing_warning(canonical_name)}")
             return False
+        if pkg_info and not HookScriptAuditor.confirm_in_cli(self, [canonical_name], hook_names=("pre_uninstall", "post_uninstall")): return False
 
         data_pkg_dir = os.path.join(paths["state_dir"], f"{DATA_PREFIX}{canonical_name}")
         with self.context.package_operation_log("" if self.context.purge else data_pkg_dir, canonical_name, "uninstall"):
@@ -257,11 +263,9 @@ class Engine:
             if pkg_info and pkg_info.get("pre_uninstall"): self.hook_executor.run_hook("pre_uninstall", pkg_info["pre_uninstall"], canonical_name, base_dir)
             opt_pkg_dir = os.path.join(paths.get("opt_dir", "/opt"), f"de_{canonical_name}")
             for dest_file in reversed(files_to_remove):
-                if dest_file == opt_pkg_dir or ((paths["env_path"] in dest_file or "/etc/default/" in dest_file or paths["state_dir"] in dest_file or "/var/lib/" in dest_file) and not self.context.purge):
-                    continue
+                if dest_file == opt_pkg_dir or ((paths["env_path"] in dest_file or "/etc/default/" in dest_file or paths["state_dir"] in dest_file or "/var/lib/" in dest_file) and not self.context.purge): continue
                 self.file_installer.remove_file(dest_file)
-            if os.path.isdir(opt_pkg_dir) and FileInstaller.is_safe_to_remove(opt_pkg_dir) and not os.listdir(opt_pkg_dir):
-                self.file_installer.remove_file(opt_pkg_dir)
+            if os.path.isdir(opt_pkg_dir) and FileInstaller.is_safe_to_remove(opt_pkg_dir) and not os.listdir(opt_pkg_dir): self.file_installer.remove_file(opt_pkg_dir)
             if has_systemd: self.hook_executor.run_hook("daemon_reload", ["systemctl daemon-reload 2>/dev/null || true"], canonical_name, base_dir)
             self.env_manager.remove_env(canonical_name, purge=self.context.purge)
             self.file_installer.data_installer.remove_data(canonical_name, purge=self.context.purge)

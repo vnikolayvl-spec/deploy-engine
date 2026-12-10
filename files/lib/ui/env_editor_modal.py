@@ -10,10 +10,12 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label
+from lib.env.env_generator import EnvGenerator
+from lib.env.env_reload_service import EnvReloadService
 
 
 class EnvEditorModal(ModalScreen):
-    """Интерактивное модальное окно для заполнения переменных .env и промптов пакета."""
+    """Интерактивное модальное окно для заполнения переменных .env, генерации #GEN# и применения в службу."""
 
     BINDINGS = [
         ("escape", "cancel", "Отмена"),
@@ -32,6 +34,11 @@ class EnvEditorModal(ModalScreen):
             self.src_path,
             override_paths=[self.dest_path, self.preset_path],
         )
+        self.gen_markers: Dict[int, str] = {
+            idx: str(e.get("default_value") or e.get("value") or "#GEN#").strip()
+            for idx, e in enumerate(self.entries)
+            if e.get("is_gen") or EnvGenerator.is_gen_marker(e.get("value")) or EnvGenerator.is_gen_marker(e.get("default_value"))
+        }
 
     def _detect_installed_or_system_env(self) -> bool:
         """Возвращает True, если пакет уже установлен или системный .env уже существует."""
@@ -62,8 +69,21 @@ class EnvEditorModal(ModalScreen):
                     req = entry.get("required_prompt", False)
                     has_p = entry.get("has_prompt", False)
                     is_auto = entry.get("is_auto", False)
+                    gen_marker = self.gen_markers.get(idx)
+                    is_pkg_gen = bool(gen_marker and EnvGenerator.is_pkg_gen_marker(gen_marker))
                     notice = entry.get("notice") or ""
-                    badge = " [❗ ОБЯЗАТЕЛЬНО]" if req else (" [АВТО]" if is_auto else (" [PROMPT]" if has_p else ""))
+                    if req:
+                        badge = " [❗ ОБЯЗАТЕЛЬНО]"
+                    elif is_pkg_gen:
+                        badge = " [ГЕНЕРАЦИЯ ПАКЕТА]"
+                    elif gen_marker:
+                        badge = " [ГЕНЕРАЦИЯ]"
+                    elif is_auto:
+                        badge = " [АВТО]"
+                    elif has_p:
+                        badge = " [PROMPT]"
+                    else:
+                        badge = ""
                     desc_text = f" ({notice})" if notice else ""
                     with Horizontal(classes="env_compact_row"):
                         yield Label(
@@ -74,12 +94,20 @@ class EnvEditorModal(ModalScreen):
                             value=str(entry.get("value", "")),
                             placeholder=str("#AUTO# — автоопределение" if is_auto else (entry.get("default_value") or notice or "Введите значение...")),
                             id=f"env_input_{idx}",
-                            classes="env_compact_input",
+                            classes="env_compact_input_gen" if gen_marker else "env_compact_input",
                         )
+                        if gen_marker:
+                            yield Button(
+                                "🔄",
+                                variant="default",
+                                id=f"btn_env_gen_{idx}",
+                                classes="btn_env_gen",
+                                disabled=is_pkg_gen,
+                            )
             with Horizontal(id="env_modal_buttons"):
                 yield Button("💾 Сохранить пресет", variant="success", id="btn_env_save")
                 if self.can_apply_system:
-                    yield Button("🚀 Сохранить и применить в системный .env", variant="primary", id="btn_env_save_apply")
+                    yield Button("🚀 Применить .env и обновить службу", variant="primary", id="btn_env_save_apply")
                 yield Button("Отмена (Esc)", variant="default", id="btn_env_cancel")
 
     def on_mount(self) -> None:
@@ -117,17 +145,37 @@ class EnvEditorModal(ModalScreen):
         self.dismiss(None)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn_env_cancel":
+        btn_id = event.button.id or ""
+        if btn_id.startswith("btn_env_gen_"):
+            try:
+                idx = int(btn_id[len("btn_env_gen_") :])
+                marker = self.gen_markers.get(idx, "#GEN#")
+                new_val, ok = EnvGenerator.resolve_marker(marker)
+                if ok:
+                    self.query_one(f"#env_input_{idx}", Input).value = new_val
+            except Exception:
+                pass
+            return
+        if btn_id == "btn_env_cancel":
             self.dismiss(None)
-        elif event.button.id == "btn_env_save":
+        elif btn_id == "btn_env_save":
             if not self._validate_required_inputs():
                 return
             saved_path = self.engine.env_manager.save_local_preset(self.pkg_name, self.src_path, self._collect_values())
             self.dismiss({"preset_path": saved_path, "applied_system": False, "warning": None})
-        elif event.button.id == "btn_env_save_apply":
+        elif btn_id == "btn_env_save_apply":
             if not self._validate_required_inputs():
                 return
             saved_path, warn = self.engine.env_manager.apply_preset_to_system_env(
                 self.pkg_name, self.src_path, self.dest_path, self._collect_values()
             )
-            self.dismiss({"preset_path": saved_path, "applied_system": warn is None, "warning": warn})
+            reload_msg = None
+            if warn is None:
+                res = EnvReloadService(self.engine).trigger_on_env_change(self.pkg_name, dest_env_path=self.dest_path)
+                reload_msg = res.get("message")
+            self.dismiss({
+                "preset_path": saved_path,
+                "applied_system": warn is None,
+                "warning": warn,
+                "reload_message": reload_msg,
+            })

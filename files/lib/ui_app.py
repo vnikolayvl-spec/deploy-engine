@@ -247,7 +247,9 @@ class DeployApp(App):
             self.render_live_preview()
             if isinstance(result, dict):
                 if result.get("warning"): self.notify(str(result["warning"]), severity="warning", timeout=6.0)
-                elif result.get("applied_system"): self.notify(f"Пресет сохранен и применен в системный .env ({pkg_name})", severity="information", timeout=4.0)
+                elif result.get("applied_system"):
+                    note = result.get("reload_message") or f"Пресет сохранен и применен в системный .env ({pkg_name})"
+                    self.notify(str(note), severity="information", timeout=5.0)
                 else: self.notify(f"Пресет .env сохранен во внутреннее хранилище ({pkg_name})", severity="information", timeout=3.0)
         self.push_screen(EnvEditorModal(self.engine, pkg_name, unit_name, src_path, dest_path), _on_modal_closed)
 

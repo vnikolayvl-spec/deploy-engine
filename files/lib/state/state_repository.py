@@ -79,6 +79,8 @@ class StateRepository:
             "namespace": str(raw_entry.get("namespace") or pkg_key),
             "desc": str(raw_entry.get("desc") or raw_entry.get("description") or ""),
             "manifest_path": str(raw_entry.get("manifest_path") or ""),
+            "source": str(raw_entry.get("source") or ""),
+            "unit_hashes": dict(raw_entry.get("unit_hashes") or {}) if isinstance(raw_entry.get("unit_hashes"), dict) else {},
             "version_history": list(raw_entry.get("version_history", [])) if isinstance(raw_entry.get("version_history"), list) else [],
         }
 
@@ -229,15 +231,10 @@ class StateRepository:
             return False
 
     def mark_installed(
-        self,
-        pkg_name: str,
-        version: str,
-        files: List[str],
-        namespace: Optional[str] = None,
-        desc: str = "",
-        manifest_path: str = "",
+        self, pkg_name: str, version: str, files: List[str], namespace: Optional[str] = None,
+        desc: str = "", manifest_path: str = "", unit_hashes: Optional[Dict[str, str]] = None, source: str = "",
     ) -> None:
-        """Регистрирует пакет как установленный (с сохранением пути к manifest.json и истории версий)."""
+        """Регистрирует пакет как установленный (с manifest_path, unit_hashes, source и историей версий)."""
         current = self._read_single_state_file(self.state_file_path)
         prev = current.get(pkg_name) or {}
         history = list(prev.get("version_history") or [])
@@ -246,12 +243,10 @@ class StateRepository:
         action = "install" if not prev_ver else ("reinstall" if prev_ver == version else "upgrade")
         history.append({"version": version, "installed_at": now_ts, "action": action})
         current[pkg_name] = {
-            "version": version,
-            "installed_at": now_ts,
-            "files": list(dict.fromkeys(files)),
-            "namespace": namespace or pkg_name,
-            "desc": desc,
-            "manifest_path": str(manifest_path or ""),
+            "version": version, "installed_at": now_ts, "files": list(dict.fromkeys(files)),
+            "namespace": namespace or pkg_name, "desc": desc, "manifest_path": str(manifest_path or ""),
+            "source": str(source or prev.get("source") or ""),
+            "unit_hashes": dict(unit_hashes) if isinstance(unit_hashes, dict) else dict(prev.get("unit_hashes") or {}),
             "version_history": history[-20:],
         }
         self.save_state({"installed": current})

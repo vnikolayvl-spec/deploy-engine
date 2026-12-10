@@ -160,6 +160,8 @@ class ManifestParser:
             "post_install": data.get("post_install"),
             "pre_uninstall": data.get("pre_uninstall"),
             "post_uninstall": data.get("post_uninstall"),
+            "on_env_change": data.get("on_env_change"),
+            "unit_effects": dict(data.get("unit_effects", {})) if isinstance(data.get("unit_effects"), dict) else {},
             "base_dir": base_dir,
             "manifest_path": os.path.join(os.path.abspath(base_dir), "manifest.json"),
         }
