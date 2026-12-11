@@ -124,7 +124,7 @@ class TestDeployEngineWebModule(unittest.TestCase):
     def test_state_preview_env_and_background_sandbox_job(self):
         st = self.api.handle(self._ctx("get_state", {"sandbox": True, "sandbox_os": "debian"}))
         self.assertTrue(st["ok"])
-        self.assertEqual(st["data"]["engine_version"], "3.2.0")
+        self.assertEqual(st["data"]["engine_version"], "4.0.0")
         pkgs = {p["name"]: p for p in st["data"]["packages"]}
         self.assertIn("demo-svc", pkgs)
         self.assertTrue(pkgs["demo-svc"]["has_env"])

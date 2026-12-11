@@ -84,9 +84,22 @@ class RepoCliHandler:
                 github_tag=getattr(args, "repo_tag", None) if getattr(args, "repo_tag", None) != "repo" else None,
             )
             if args.json_output:
-                print(json.dumps({"output_path": res["output_path"], "package_count": res["package_count"]}, indent=2, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {
+                            "output_path": res["output_path"],
+                            "package_count": res["package_count"],
+                            "category_count": res.get("category_count", 0),
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
             else:
-                print(f"✅ Индекс репозитория создан: {res['output_path']} (пакетов: {res['package_count']}).")
+                print(
+                    f"✅ Индекс репозитория создан: {res['output_path']} "
+                    f"(пакетов: {res['package_count']}, категорий: {res.get('category_count', 0)})."
+                )
             return
 
         raise DeployEngineError(f"Неизвестная подкоманда repo: '{sub}' (ожидается add, list, remove или build).")

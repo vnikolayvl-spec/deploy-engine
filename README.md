@@ -1,4 +1,4 @@
-# 🔧 Deploy Engine (версия 3.2.0)
+# 🔧 Deploy Engine (версия 4.0.0)
 
 **Deploy Engine** — модульный, кроссплатформенный и автономный оркестратор развертывания инфраструктуры и пакетный менеджер в концепции **Infrastructure-as-Code (IaC)** на Python.
 
@@ -16,7 +16,7 @@
   - Точечное обновление отдельных юнитов (`deploy-engine reinstall <pkg>:<unit>`, `--only`, `--unit-type`, пропуск `post_install` по умолчанию до передачи `--with-hooks`) и нативный тип юнита `"type": "web"` (`{{OPT_DIR}}/de_<pkg>/web`).
   - **Двухконтурная защита `rm` в скриптах хуков**: статический аудит скриптов из `pre/post_install` и `pre/post_uninstall` с подтверждением в интерактивном CLI/TUI (`HookScriptAuditor`, `HookAuditModal`) и runtime PATH-обёртка `RmGuardRunner` (логирует все реальные вызовы `rm` и безусловно блокирует удаление системных путей и путей глубиной `< 2` с LIFO-откатом; в неинтерактивном режиме выполнение идёт под защитой обёртки).
   - **Умная работа с `.env`, `#GEN#` и live-применение**: интерактивный выбор генерации или ручного ввода для `#GEN#`/`#GEN:...#` в CLI и кнопка `🔄` в TUI (тихая автогенерация в `--yes`/non-TTY), команда `deploy-engine config <pkg> --apply`, предложение применения после закрытия редактора (`--no-apply` для отключения) и политика `on_env_change` (`restart`/`reload`/`apply`/`command`/`none`, пересборка `.plist` на macOS `launchd`), а также `#AUTO#`, `#SKIP#` и `config --show`.
-  - **Архивы `.depkg`/`.tar.gz` и мульти-источниковые репозитории**: индексация архивов без распаковки, безопасная staging-распаковка (защита от path-traversal и symlink-escape), сохранение снимка `manifest.json` в `/var/lib/de_<pkg>/manifest.json`, подключение нескольких источников (`local`, `http`, `github:owner/repo`) в `repos.json` с приоритетами, `ETag`-кэшем, обязательной проверкой `sha256` и фундаментом под инкрементальные патчи `.depatch` (`unit_hashes` и `patches[]`).
+  - **Архивы `.depkg`/`.tar.gz`, иерархия категорий и мульти-источниковые репозитории**: индексация архивов без распаковки, безопасная staging-распаковка (защита от path-traversal и symlink-escape), сохранение снимка `manifest.json` в `/var/lib/de_<pkg>/manifest.json`, рекурсивная генерация `index.json` с поддержкой вложенных категорий (`category.json`, `categories`, иерархический `url` и плоский `asset_name`), восстановление дерева папок `repo/<имя>/<категория>` и алиасов `<категория>/<пакет>`, подключение нескольких источников (`local`, `http`, `github:owner/repo`) в `repos.json` с приоритетами, `ETag`-кэшем, обязательной проверкой `sha256` и фундаментом под инкрементальные патчи `.depatch` (`unit_hashes` и `patches[]`).
   - Централизованное снятие атрибута `com.apple.quarantine` на macOS и корректный перехват `Ctrl+C` (`KeyboardInterrupt`) с атомарным `LIFO`-откатом (`TransactionManager`).
 - **Алиасы по имени папки, автопоиск каталогов и фильтрация шаблонов**:
   - Автоматический поиск репозитория пакетов по трем стандартным названиям: `packages`, `deploy-packages`, `deploy_packages`.
@@ -72,7 +72,7 @@
 - **ACL-модель (`web/web.json`, `schema_version: 2`)**: права `view`, `plan.execute`, `sandbox.run`, `env.read`, `env.write`, `env.reveal`, `service.control`, `backup.manage`, `repo.sync`, `jobs.cancel`, `logs.read` (роль `admin: ["*"]`, роль `operator: ["view", "sandbox.run", "env.read", "logs.read"]`).
 - **Сборка фронтенда**:
   ```bash
-  node web-sdk/build-module.mjs deploy-engine
+  node deploy-packages/_web-sdk/build-module.mjs deploy-engine
   ```
 
 ---

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 DE_FILES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files")
@@ -203,7 +204,8 @@ class TestDeployEngineV3Units(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertEqual(res.stdout.strip(), "1.0.0")
+        expected_ver = Path(pkgs_root, "core", "de-lib", "VERSION.txt").read_text(encoding="utf-8").strip()
+        self.assertEqual(res.stdout.strip(), expected_ver)
 
 
 if __name__ == "__main__":

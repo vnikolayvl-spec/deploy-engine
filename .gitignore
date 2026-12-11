@@ -224,3 +224,5 @@ packages.json
 .packages_cache.json
 state.json
 .DS_Store
+COMMIT.txt
+!deploy.env

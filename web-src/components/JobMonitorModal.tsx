@@ -2,7 +2,7 @@
 
 import { h } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { DeModuleSdk } from '../../../web-sdk/types';
+import type { DeModuleSdk } from '@de/sdk';
 import type { JobEvent, JobRecord } from '../types';
 
 interface Props {

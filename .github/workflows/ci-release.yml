@@ -1,0 +1,126 @@
+name: Тесты и релиз DeployEngine
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Опубликовать релизный архив deploy-engine-<версия>.depkg в GitHub Release"
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**/*.md"
+      - "CHANGELOG.txt"
+      - "COMMIT.txt"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-release:
+    name: Проверки Python и сборка релиза
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Клонирование deploy-engine
+        uses: actions/checkout@v4
+
+      - name: Настройка Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Проверка лимитов Python и запрещённых символов
+        run: |
+          python3 - <<'PY'
+          import ast, pathlib, sys
+          errors = []
+          skip = {".venv", "venv", "__pycache__", ".de_sandbox", "backup", "env"}
+          for path in pathlib.Path(".").rglob("*.py"):
+              if any(p in skip for p in path.parts):
+                  continue
+              text = path.read_text(encoding="utf-8")
+              lines = text.splitlines()
+              if len(lines) > 300:
+                  errors.append(f"{path}: {len(lines)} строк (> 300)")
+              if "\ufe0f" in text:
+                  errors.append(f"{path}: обнаружен запрещённый символ \\ufe0f")
+              tree = ast.parse(text, filename=str(path))
+              classes = [n.name for n in tree.body if isinstance(n, ast.ClassDef)]
+              if len(classes) > 1:
+                  errors.append(f"{path}: {len(classes)} классов (> 1): {classes}")
+          if errors:
+              print("Нарушения правил кода:\n" + "\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print("Проверка лимитов Python пройдена.")
+          PY
+
+      - name: Запуск unit-тестов DeployEngine
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Сборка release-архива deploy-engine-<версия>.depkg
+        if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, tarfile
+
+          version = pathlib.Path("VERSION.txt").read_text(encoding="utf-8").strip()
+          out_dir = pathlib.Path("dist-release")
+          out_dir.mkdir(exist_ok=True)
+          archive_name = f"deploy-engine-{version}.depkg"
+          archive_path = out_dir / archive_name
+
+          excluded_dirs = {
+              ".git", ".github", "tests", "web-src", "__pycache__",
+              ".venv", "venv", ".pytest_cache", ".de_sandbox",
+              "node_modules", "dist", "dist-release", "backup", "env",
+          }
+          excluded_files = {".DS_Store", "packages.json", ".packages_cache.json"}
+
+          with tarfile.open(archive_path, "w:gz") as tf:
+              for root, dirs, files in os.walk("."):
+                  rel_root = pathlib.Path(root)
+                  dirs[:] = sorted(d for d in dirs if d not in excluded_dirs)
+                  for fname in sorted(files):
+                      if fname in excluded_files or fname.endswith((".pyc", ".pyo", ".depkg", ".tar.gz")):
+                          continue
+                      src = rel_root / fname
+                      arcname = pathlib.Path("deploy-engine") / src.relative_to(".")
+                      tf.add(src, arcname=str(arcname))
+
+          sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          (out_dir / "SHA256SUMS.txt").write_text(f"{sha256}  {archive_name}\n", encoding="utf-8")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"archive={archive_path}\n")
+          print(f"Собран {archive_path} (sha256: {sha256})")
+          PY
+        id: pack
+
+      - name: Публикация в приватный GitHub Release
+        if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+        env:
+          # Сейчас публикация идёт в текущий приватный репозиторий deploy-engine.
+          # Для будущего переезда на публичный showcase-репозиторий замените GH_TOKEN на secrets.RELEASE_PAT
+          # и укажите TARGET_REPO: owner/public-releases.
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          TAG: v${{ steps.pack.outputs.version }}
+        run: |
+          if ! gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --repo "${TARGET_REPO}" \
+              --title "DeployEngine ${TAG}" \
+              --notes "Автоматический релиз DeployEngine ${TAG}."
+          fi
+          gh release upload "${TAG}" \
+            "${{ steps.pack.outputs.archive }}" \
+            dist-release/SHA256SUMS.txt \
+            --repo "${TARGET_REPO}" \
+            --clobber

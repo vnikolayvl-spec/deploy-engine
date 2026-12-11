@@ -11,10 +11,10 @@ import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 from lib.core.deploy_engine_error import DeployEngineError
-from lib.core.version_utils import parse_semver
 from lib.repo.github_release_client import GitHubReleaseClient
 from lib.repo.repo_config_store import RepoConfigStore
 from lib.repo.repo_index_builder import RepoIndexBuilder
+from lib.repo.repo_registry_bridge import RepoRegistryBridge
 
 
 class RepoManager:
@@ -136,77 +136,17 @@ class RepoManager:
             return None
 
     def collect_candidates(self) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-        """
-        Возвращает:
-        - best_by_name: лучший кандидат для короткого имени пакета (макс. SemVer, при равенстве — макс. priority);
-        - by_repo_pkg: все кандидаты под явным ключом '<repo>/<pkg>'.
-        """
-        best_by_name: Dict[str, Tuple[Tuple, int, Dict[str, Any]]] = {}
-        by_repo_pkg: Dict[str, Dict[str, Any]] = {}
-
-        for repo in self.store.load_repos():
-            if not repo.get("enabled", True):
-                continue
-            r_name = repo["name"]
-            prio = int(repo.get("priority", 100))
-            idx_data = self.load_cached_index(r_name)
-            if not idx_data:
-                continue
-            for pkg_name, entries in (idx_data.get("packages") or {}).items():
-                if not isinstance(entries, list) or not entries:
-                    continue
-                sorted_entries = sorted(entries, key=lambda e: parse_semver(e.get("version", "0.0.0")), reverse=True)
-                top = dict(sorted_entries[0])
-                ver_tuple = parse_semver(top.get("version", "0.0.0"))
-                pkg_meta = {
-                    "type": "package",
-                    "name": pkg_name,
-                    "version": str(top.get("version", "1.0.0")),
-                    "min_engine_version": str(top.get("min_engine_version") or ""),
-                    "desc": str(top.get("summary") or ""),
-                    "description": str(top.get("summary") or ""),
-                    "platforms": list(top.get("platforms") or []),
-                    "requires": list(top.get("requires") or []),
-                    "units": {},
-                    "active": True,
-                    "is_remote_repo": True,
-                    "is_archive": True,
-                    "repo_name": r_name,
-                    "repo_config": dict(repo),
-                    "repo_entry": top,
-                    "source_type": f"repo:{r_name}",
-                    "folder_path": f"repo/{r_name}",
-                }
-                by_repo_pkg[f"{r_name}/{pkg_name}"] = pkg_meta
-                prev = best_by_name.get(pkg_name)
-                if prev is None or (ver_tuple, prio) > (prev[0], prev[1]):
-                    best_by_name[pkg_name] = (ver_tuple, prio, pkg_meta)
-
-        return {k: v[2] for k, v in best_by_name.items()}, by_repo_pkg
+        """Возвращает (best_by_name, by_repo_pkg) с разрешением по SemVer/priority и сохранением категорий."""
+        best_by_name, by_repo_pkg, _ = RepoRegistryBridge.collect_candidates(
+            self.store.load_repos(), self.load_cached_index
+        )
+        return best_by_name, by_repo_pkg
 
     def register_into_registry(self, registry) -> int:
-        """Добавляет кэшированные пакеты репозиториев в PackageRegistry (поддерживая repo/pkg и разрешение по SemVer)."""
-        best_by_name, by_repo_pkg = self.collect_candidates()
-        added = 0
-        for full_key, pkg_meta in by_repo_pkg.items():
-            repo_name = pkg_meta["repo_name"]
-            pkg_name = pkg_meta["name"]
-            if full_key in registry.packages:
-                continue
-            is_best = best_by_name.get(pkg_name, {}).get("repo_name") == repo_name
-            existing_local = registry.get(pkg_name) if registry.has(pkg_name) else None
-            local_newer_or_eq = bool(
-                existing_local
-                and not existing_local.get("is_remote_repo")
-                and parse_semver(existing_local.get("version", "0.0.0")) >= parse_semver(pkg_meta["version"])
-            )
-            if not is_best or local_newer_or_eq:
-                registry.packages[full_key] = pkg_meta
-                registry.resolver.register_package(full_key, full_key, aliases=[])
-            else:
-                registry.register(pkg_meta, full_key, aliases=[pkg_name])
-            added += 1
-        return added
+        """Добавляет категории и пакеты репозиториев в PackageRegistry (поддерживая repo/pkg и category/pkg)."""
+        return RepoRegistryBridge.register_into_registry(
+            self.store.load_repos(), self.load_cached_index, registry
+        )
 
     def _download_archive_bytes(self, repo: Dict[str, Any], entry: Dict[str, Any]) -> bytes:
         r_type = repo.get("type", "http")

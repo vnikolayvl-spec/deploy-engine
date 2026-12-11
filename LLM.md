@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 3.2.0) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 4.0.0) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -27,11 +27,13 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (3.2.0)
+├── VERSION.txt                # Номер версии (4.0.0)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
 ├── LLM.md                     # Архитектурная спецификация для ИИ (этот файл)
+├── .github/workflows/
+│   └── ci-release.yml         # CI-проверки Python, unittest и публикация deploy-engine-<ver>.depkg
 ├── scripts/
 │   ├── deploy-engine.sh       # Системный CLI лаунчер -> {{SYS_BIN}}/deploy-engine
 │   └── deploy-ui.sh           # Системный TUI лаунчер -> {{SYS_BIN}}/deploy-ui
@@ -42,13 +44,13 @@ deploy-engine/
 │   ├── env_service.py         # Инспекция .env (--show), форма и сохранение пресетов (EnvWebService)
 │   ├── job_store.py           # Хранилище задач (0600), NDJSON-логи, live-lock, SIGINT-отмена (JobStore)
 │   ├── job_worker.py          # Отвязанный фоновый воркер выполнения плана с LIFO-откатом (JobWorker)
-│   └── ui.js                  # Собранный ESM-бандл интерфейса (node web-sdk/build-module.mjs deploy-engine)
-├── web-src/                   # Исходники UI веб-модуля (Preact + TypeScript, токены --de-*)
+│   └── ui.js                  # Собранный ESM-бандл интерфейса (node deploy-packages/_web-sdk/build-module.mjs deploy-engine)
+├── web-src/                   # Исходники UI веб-модуля (Preact + TypeScript, токены --de-*, алиас @de/sdk)
 │   ├── index.tsx              # Корневой компонент DeployEngineConsole и mount(container, sdk)
 │   ├── types.ts               # Типы контракта API и состояния
 │   ├── styles.ts              # Локальные стили модуля поверх CSS-токенов панели
 │   └── components/            # PackageTreePanel, PackageDetailsModal, EnvWizardModal, JobMonitorModal, JobHistoryTab
-├── tests/                     # Модульные и интеграционные тесты (unittest, включая test_web_module.py)
+├── tests/                     # Модульные и интеграционные тесты (unittest, включая test_repo_categories.py и test_web_module.py)
 └── files/
     ├── main.py                # Единая точка входа (CLI + TUI, <= 300 строк)
     ├── app.env.example        # Пример локального файла конфигурации
@@ -82,7 +84,8 @@ deploy-engine/
         ├── repo/
         │   ├── repo_config_store.py         # Управление repos.json и путями кэша (токены только через token_env)
         │   ├── github_release_client.py     # Клиент HTTP и GitHub Releases API (ETag/304, Bearer <ENV>, способы А и Б)
-        │   ├── repo_index_builder.py        # Генератор статического index.json (repo build, sha256, patches[])
+        │   ├── repo_index_builder.py        # Рекурсивный генератор index.json с категориями (category.json, sha256, patches[])
+        │   ├── repo_registry_bridge.py      # Мост кэша репозиториев в PackageRegistry (папки repo/<r>/<cat> и алиасы)
         │   ├── repo_manager.py              # Обновление кэша, SemVer/priority резолвер и SHA-256 верификация .depkg
         │   └── repo_cli.py                  # Обработчик CLI-команд repo add|list|remove|build и update
         ├── dependencies/
@@ -145,7 +148,7 @@ deploy-engine/
 
 ### Ключи командной строки
 - **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v3.2.0`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.0.0`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
 - **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).

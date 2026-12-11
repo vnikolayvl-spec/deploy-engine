@@ -2,7 +2,7 @@
 
 import { h } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import type { DeModuleSdk } from '../../../web-sdk/types';
+import type { DeModuleSdk } from '@de/sdk';
 import type { EnvFormData, SandboxOs } from '../types';
 
 interface Props {

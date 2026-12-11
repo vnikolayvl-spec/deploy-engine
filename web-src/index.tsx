@@ -2,7 +2,7 @@
 
 import { h, render } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
-import type { DeModuleSdk } from '../../web-sdk/types';
+import type { DeModuleSdk } from '@de/sdk';
 import { EnvWizardModal } from './components/EnvWizardModal';
 import { JobHistoryTab } from './components/JobHistoryTab';
 import { JobMonitorModal } from './components/JobMonitorModal';
