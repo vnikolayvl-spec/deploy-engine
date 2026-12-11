@@ -4,9 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Опубликовать релизный архив deploy-engine-<версия>.depkg в GitHub Release"
+        description: "Опубликовать релизный архив deploy-engine-<версия>*.depkg в GitHub Release"
         required: false
         default: true
+        type: boolean
+      build_mode:
+        description: "Режим сборки (cython-abi3 — нативные .abi3.so, pure — чистый Python)"
+        required: false
+        default: "cython-abi3"
+        type: choice
+        options:
+          - cython-abi3
+          - pure
+      include_macos:
+        description: "Включить macOS-раннеры (darwin-arm64/x86_64) в GitHub Actions"
+        required: false
+        default: false
         type: boolean
   push:
     branches:
@@ -23,10 +36,12 @@ permissions:
   contents: write
 
 jobs:
-  test-and-release:
-    name: Проверки Python и сборка релиза
+  test:
+    name: Проверки Python и unit-тесты
     runs-on: ubuntu-22.04
-
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - name: Клонирование deploy-engine
         uses: actions/checkout@v4
@@ -41,7 +56,7 @@ jobs:
           python3 - <<'PY'
           import ast, pathlib, sys
           errors = []
-          skip = {".venv", "venv", "__pycache__", ".de_sandbox", "backup", "env"}
+          skip = {".venv", "venv", "__pycache__", "node_modules", ".de_sandbox", "backup", "env"}
           for path in pathlib.Path(".").rglob("*.py"):
               if any(p in skip for p in path.parts):
                   continue
@@ -64,17 +79,71 @@ jobs:
       - name: Запуск unit-тестов DeployEngine
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Сборка release-архива deploy-engine-<версия>.depkg
-        if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+      - name: Чтение версии и матрицы релиза
+        id: meta
+        env:
+          RAW_MODE: ${{ inputs.build_mode || 'cython-abi3' }}
+          RAW_MAC: ${{ inputs.include_macos || false }}
         run: |
           python3 - <<'PY'
-          import hashlib, os, pathlib, tarfile
+          import json, os, pathlib
 
           version = pathlib.Path("VERSION.txt").read_text(encoding="utf-8").strip()
-          out_dir = pathlib.Path("dist-release")
-          out_dir.mkdir(exist_ok=True)
-          archive_name = f"deploy-engine-{version}.depkg"
-          archive_path = out_dir / archive_name
+          mode = os.environ.get("RAW_MODE") or "cython-abi3"
+          inc_mac = str(os.environ.get("RAW_MAC", "false")).lower() == "true"
+
+          if mode == "pure":
+              matrix = [{"target": "pure", "os": "ubuntu-22.04", "cython": False}]
+          else:
+              matrix = [
+                  {"target": "linux-x86_64", "os": "ubuntu-22.04", "cython": True},
+                  {"target": "linux-arm64", "os": "ubuntu-24.04-arm", "cython": True},
+              ]
+              if inc_mac:
+                  matrix.extend([
+                      {"target": "darwin-arm64", "os": "macos-14", "cython": True},
+                      {"target": "darwin-x86_64", "os": "macos-15-intel", "cython": True},
+                  ])
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"matrix={json.dumps(matrix)}\n")
+          PY
+
+  build:
+    name: Сборка release-архива (${{ matrix.target }})
+    needs: test
+    if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.test.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Клонирование deploy-engine
+        uses: actions/checkout@v4
+
+      - name: Настройка Python 3.10 (Limited API abi3)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Установка Cython и setuptools
+        if: ${{ matrix.cython }}
+        run: python3 -m pip install --upgrade pip cython setuptools
+
+      - name: Сборка архива deploy-engine (${{ matrix.target }})
+        env:
+          TARGET_TAG: ${{ matrix.target }}
+          USE_CYTHON: ${{ matrix.cython }}
+          PKG_VERSION: ${{ needs.test.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
+
+          version = os.environ["PKG_VERSION"]
+          target = os.environ["TARGET_TAG"]
+          use_cython = os.environ["USE_CYTHON"].lower() == "true"
 
           excluded_dirs = {
               ".git", ".github", "tests", "web-src", "__pycache__",
@@ -83,7 +152,9 @@ jobs:
           }
           excluded_files = {".DS_Store", "packages.json", ".packages_cache.json"}
 
-          with tarfile.open(archive_path, "w:gz") as tf:
+          stage_root = pathlib.Path(tempfile.mkdtemp(prefix="de_eng_stage_"))
+          stage_dir = stage_root / "deploy-engine"
+          try:
               for root, dirs, files in os.walk("."):
                   rel_root = pathlib.Path(root)
                   dirs[:] = sorted(d for d in dirs if d not in excluded_dirs)
@@ -91,36 +162,117 @@ jobs:
                       if fname in excluded_files or fname.endswith((".pyc", ".pyo", ".depkg", ".tar.gz")):
                           continue
                       src = rel_root / fname
-                      arcname = pathlib.Path("deploy-engine") / src.relative_to(".")
-                      tf.add(src, arcname=str(arcname))
+                      dst = stage_dir / src.relative_to(".")
+                      dst.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(src, dst)
 
-          sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-          (out_dir / "SHA256SUMS.txt").write_text(f"{sha256}  {archive_name}\n", encoding="utf-8")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"version={version}\n")
-              out.write(f"archive={archive_path}\n")
-          print(f"Собран {archive_path} (sha256: {sha256})")
+              if use_cython:
+                  keep = {"files/main.py", "web/api.py"}
+                  compiled_count = 0
+                  for sub in ("files", "web"):
+                      base = stage_dir / sub
+                      if not base.is_dir():
+                          continue
+                      py_files = [
+                          p for p in sorted(base.rglob("*.py"))
+                          if p.name != "__init__.py" and p.relative_to(stage_dir).as_posix() not in keep
+                      ]
+                      if not py_files:
+                          continue
+                      specs = [
+                          {"name": ".".join(p.relative_to(base).with_suffix("").parts), "source": p.relative_to(base).as_posix()}
+                          for p in py_files
+                      ]
+                      tmp_b = pathlib.Path(tempfile.mkdtemp(prefix="de_cy_"))
+                      setup_py = tmp_b / "setup.py"
+                      import textwrap
+                      setup_py.write_text(textwrap.dedent(f"""\
+                          import json
+                          from setuptools import Extension, setup
+                          from Cython.Build import cythonize
+                          specs = json.loads({json.dumps(json.dumps(specs))})
+                          exts = [Extension(s["name"], [s["source"]], define_macros=[("Py_LIMITED_API", "0x030A0000")], py_limited_api=True) for s in specs]
+                          setup(name="de_abi3", ext_modules=cythonize(exts, compiler_directives={{"language_level": "3", "annotation_typing": False}}, quiet=True))
+                      """), encoding="utf-8")
+                      try:
+                          subprocess.run(
+                              [sys.executable, str(setup_py), "build_ext", "--inplace", f"--build-lib={base}", f"--build-temp={tmp_b / 't'}"],
+                              cwd=str(base), check=True,
+                          )
+                      finally:
+                          shutil.rmtree(tmp_b, ignore_errors=True)
+                      for p in py_files:
+                          c_file = p.with_suffix(".c")
+                          if c_file.exists():
+                              c_file.unlink()
+                          abi3 = p.with_name(f"{p.stem}.abi3.so")
+                          if not abi3.is_file():
+                              cands = sorted(p.parent.glob(f"{p.stem}.*.so"))
+                              cands[0].rename(abi3)
+                          p.unlink()
+                          compiled_count += 1
+
+                  mf_path = stage_dir / "manifest.json"
+                  mf = json.loads(mf_path.read_text(encoding="utf-8"))
+                  mf["build"] = {"target": target, "abi": "abi3", "python_min": "3.10", "compiled_modules": compiled_count}
+                  mf_path.write_text(json.dumps(mf, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                  archive_name = f"deploy-engine-{version}-{target}-abi3.depkg"
+              else:
+                  archive_name = f"deploy-engine-{version}.depkg"
+
+              out_dir = pathlib.Path("dist-release")
+              out_dir.mkdir(exist_ok=True)
+              archive_path = out_dir / archive_name
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  tf.add(stage_dir, arcname="deploy-engine")
+              print(f"Собран {archive_path}")
+          finally:
+              shutil.rmtree(stage_root, ignore_errors=True)
           PY
-        id: pack
 
-      - name: Публикация в приватный GitHub Release
-        if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
-        env:
-          # Сейчас публикация идёт в текущий приватный репозиторий deploy-engine.
-          # Для будущего переезда на публичный showcase-репозиторий замените GH_TOKEN на secrets.RELEASE_PAT
-          # и укажите TARGET_REPO: owner/public-releases.
-          GH_TOKEN: ${{ github.token }}
-          TARGET_REPO: ${{ github.repository }}
-          TAG: v${{ steps.pack.outputs.version }}
+      - name: Выгрузка артефакта release-${{ matrix.target }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist-release
+          retention-days: 1
+
+  publish:
+    name: Публикация GitHub Release
+    needs: [test, build]
+    if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_REPO: ${{ github.repository }}
+      TAG: v${{ needs.test.outputs.version }}
+    steps:
+      - name: Загрузка собранных архивов
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist-release
+
+      - name: Генерация SHA256SUMS.txt и публикация в GitHub Release
         run: |
+          python3 - <<'PY'
+          import hashlib, pathlib
+          out_dir = pathlib.Path("dist-release")
+          lines = []
+          for p in sorted(out_dir.glob("*.depkg")):
+              sha = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f"{sha}  {p.name}")
+          (out_dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("\n".join(lines))
+          PY
+
           if ! gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
             gh release create "${TAG}" \
               --repo "${TARGET_REPO}" \
               --title "DeployEngine ${TAG}" \
-              --notes "Автоматический релиз DeployEngine ${TAG}."
+              --notes "Автоматический релиз DeployEngine ${TAG} (поддержка Cython abi3 и pure Python)."
           fi
-          gh release upload "${TAG}" \
-            "${{ steps.pack.outputs.archive }}" \
-            dist-release/SHA256SUMS.txt \
+          gh release upload "${TAG}" dist-release/*.depkg dist-release/SHA256SUMS.txt \
             --repo "${TARGET_REPO}" \
             --clobber

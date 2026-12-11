@@ -1,5 +1,5 @@
 """
-Диспетчер CLI-команд Deploy Engine v4.0.0:
+Диспетчер CLI-команд Deploy Engine v4.1.0:
 обрабатывает --version, upgrade, config --show/--apply, repo add/list/remove/build, update,
 точечные юниты <pkg>:<unit> / --only / --unit-type и стандартные операции.
 """

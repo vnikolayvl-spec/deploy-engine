@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 4.0.0) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 4.1.0) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -27,7 +27,7 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (4.0.0)
+├── VERSION.txt                # Номер версии (4.1.0)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
@@ -44,7 +44,7 @@ deploy-engine/
 │   ├── env_service.py         # Инспекция .env (--show), форма и сохранение пресетов (EnvWebService)
 │   ├── job_store.py           # Хранилище задач (0600), NDJSON-логи, live-lock, SIGINT-отмена (JobStore)
 │   ├── job_worker.py          # Отвязанный фоновый воркер выполнения плана с LIFO-откатом (JobWorker)
-│   └── ui.js                  # Собранный ESM-бандл интерфейса (node deploy-packages/_web-sdk/build-module.mjs deploy-engine)
+│   └── ui.js                  # Собранный ESM-бандл интерфейса (node deploy-packages/_devkit/build-module.mjs deploy-engine)
 ├── web-src/                   # Исходники UI веб-модуля (Preact + TypeScript, токены --de-*, алиас @de/sdk)
 │   ├── index.tsx              # Корневой компонент DeployEngineConsole и mount(container, sdk)
 │   ├── types.ts               # Типы контракта API и состояния
@@ -148,7 +148,7 @@ deploy-engine/
 
 ### Ключи командной строки
 - **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.0.0`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.1.0`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
 - **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).

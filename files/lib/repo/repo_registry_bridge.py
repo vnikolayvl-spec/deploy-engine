@@ -7,6 +7,7 @@
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lib.core.version_utils import parse_semver
+from lib.repo.platform_target import PlatformTarget
 
 
 class RepoRegistryBridge:
@@ -16,14 +17,17 @@ class RepoRegistryBridge:
     def collect_candidates(
         repos: List[Dict[str, Any]],
         load_index_fn: Callable[[str], Optional[Dict[str, Any]]],
+        host_target: Optional[str] = None,
+        host_py: Optional[Tuple[int, int]] = None,
     ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
         """
         Возвращает:
-        - best_by_name: лучший кандидат для короткого имени пакета (макс. SemVer, при равенстве — макс. priority);
-        - by_repo_pkg: все кандидаты под явным ключом '<repo>/<pkg>';
+        - best_by_name: лучший совместимый кандидат (макс. SemVer, ранг платформы target/abi3, priority);
+        - by_repo_pkg: все совместимые кандидаты под явным ключом '<repo>/<pkg>';
         - folders_meta: словарь метаданных папок 'repo/<repo>[/<category>]' для PackageRegistry.
         """
-        best_by_name: Dict[str, Tuple[Tuple, int, Dict[str, Any]]] = {}
+        eff_target = PlatformTarget.normalize_target(host_target or PlatformTarget.detect_host_target())
+        best_by_name: Dict[str, Tuple[Tuple, int, int, Dict[str, Any]]] = {}
         by_repo_pkg: Dict[str, Dict[str, Any]] = {}
         folders_meta: Dict[str, Dict[str, Any]] = {}
 
@@ -68,9 +72,24 @@ class RepoRegistryBridge:
             for pkg_name, entries in (idx_data.get("packages") or {}).items():
                 if not isinstance(entries, list) or not entries:
                     continue
-                sorted_entries = sorted(entries, key=lambda e: parse_semver(e.get("version", "0.0.0")), reverse=True)
-                top = dict(sorted_entries[0])
-                ver_tuple = parse_semver(top.get("version", "0.0.0"))
+                compatible = []
+                for raw_entry in entries:
+                    if not isinstance(raw_entry, dict):
+                        continue
+                    rank = PlatformTarget.match_rank(
+                        raw_entry.get("target"),
+                        host_target=eff_target,
+                        entry_abi=str(raw_entry.get("abi") or "pure"),
+                        python_min=raw_entry.get("python_min"),
+                        host_py=host_py,
+                    )
+                    if rank > 0:
+                        compatible.append((parse_semver(raw_entry.get("version", "0.0.0")), rank, raw_entry))
+                if not compatible:
+                    continue
+                compatible.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                ver_tuple, top_rank, top_raw = compatible[0]
+                top = dict(top_raw)
                 category = str(top.get("category") or "").strip().strip("/")
                 folder_path = f"{repo_root_folder}/{category}" if category else repo_root_folder
 
@@ -84,6 +103,8 @@ class RepoRegistryBridge:
                     "platforms": list(top.get("platforms") or []),
                     "requires": list(top.get("requires") or []),
                     "category": category,
+                    "target": str(top.get("target") or "any"),
+                    "abi": str(top.get("abi") or "pure"),
                     "units": {},
                     "active": True,
                     "is_remote_repo": True,
@@ -96,10 +117,10 @@ class RepoRegistryBridge:
                 }
                 by_repo_pkg[f"{r_name}/{pkg_name}"] = pkg_meta
                 prev = best_by_name.get(pkg_name)
-                if prev is None or (ver_tuple, prio) > (prev[0], prev[1]):
-                    best_by_name[pkg_name] = (ver_tuple, prio, pkg_meta)
+                if prev is None or (ver_tuple, top_rank, prio) > (prev[0], prev[1], prev[2]):
+                    best_by_name[pkg_name] = (ver_tuple, top_rank, prio, pkg_meta)
 
-        return {k: v[2] for k, v in best_by_name.items()}, by_repo_pkg, folders_meta
+        return {k: v[3] for k, v in best_by_name.items()}, by_repo_pkg, folders_meta
 
     @classmethod
     def register_into_registry(
@@ -107,9 +128,13 @@ class RepoRegistryBridge:
         repos: List[Dict[str, Any]],
         load_index_fn: Callable[[str], Optional[Dict[str, Any]]],
         registry,
+        host_target: Optional[str] = None,
+        host_py: Optional[Tuple[int, int]] = None,
     ) -> int:
-        """Регистрирует папки категорий и пакеты удалённых репозиториев в PackageRegistry."""
-        best_by_name, by_repo_pkg, folders_meta = cls.collect_candidates(repos, load_index_fn)
+        """Регистрирует папки категорий и совместимые пакеты удалённых репозиториев в PackageRegistry."""
+        best_by_name, by_repo_pkg, folders_meta = cls.collect_candidates(
+            repos, load_index_fn, host_target=host_target, host_py=host_py
+        )
 
         if folders_meta and "repo" not in registry.folders:
             registry.register_folder(

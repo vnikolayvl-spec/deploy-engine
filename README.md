@@ -1,4 +1,4 @@
-# 🔧 Deploy Engine (версия 4.0.0)
+# 🔧 Deploy Engine (версия 4.1.0)
 
 **Deploy Engine** — модульный, кроссплатформенный и автономный оркестратор развертывания инфраструктуры и пакетный менеджер в концепции **Infrastructure-as-Code (IaC)** на Python.
 
@@ -72,7 +72,7 @@
 - **ACL-модель (`web/web.json`, `schema_version: 2`)**: права `view`, `plan.execute`, `sandbox.run`, `env.read`, `env.write`, `env.reveal`, `service.control`, `backup.manage`, `repo.sync`, `jobs.cancel`, `logs.read` (роль `admin: ["*"]`, роль `operator: ["view", "sandbox.run", "env.read", "logs.read"]`).
 - **Сборка фронтенда**:
   ```bash
-  node deploy-packages/_web-sdk/build-module.mjs deploy-engine
+  node deploy-packages/_devkit/build-module.mjs deploy-engine
   ```
 
 ---

@@ -14,6 +14,7 @@ from lib.core.version_utils import parse_semver
 from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.discovery.category_manifest_parser import CategoryManifestParser
 from lib.discovery.manifest_parser import ManifestParser
+from lib.repo.platform_target import PlatformTarget
 
 
 class RepoIndexBuilder:
@@ -130,12 +131,21 @@ class RepoIndexBuilder:
                     if category_val and category_val not in categories_map:
                         cls._ensure_category_chain(categories_map, category_val, abs_dir, cat_parser)
 
+                    build_meta = pkg.get("build") if isinstance(pkg.get("build"), dict) else {}
+                    fn_target, fn_abi = PlatformTarget.infer_from_filename(fname)
+                    target_val = PlatformTarget.normalize_target(build_meta.get("target") or fn_target)
+                    abi_val = str(build_meta.get("abi") or fn_abi or "pure").strip().lower()
+                    py_min_val = str(build_meta.get("python_min") or "").strip()
+
                     entry: Dict[str, Any] = {
                         "version": version,
                         "filename": fname,
                         "url": url_val,
                         "asset_name": fname,
                         "category": category_val,
+                        "target": target_val,
+                        "abi": abi_val,
+                        "python_min": py_min_val,
                         "sha256": sha256,
                         "size": size,
                         "sig": None,
@@ -150,10 +160,13 @@ class RepoIndexBuilder:
                     packages_map.setdefault(name, []).append(entry)
 
         for versions in packages_map.values():
-            versions.sort(key=lambda item: parse_semver(item.get("version", "0.0.0")), reverse=True)
+            versions.sort(
+                key=lambda item: (parse_semver(item.get("version", "0.0.0")), str(item.get("target") or "any")),
+                reverse=True,
+            )
 
         index_data: Dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "categories": categories_map,
             "packages": packages_map,

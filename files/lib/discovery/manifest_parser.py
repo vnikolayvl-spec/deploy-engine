@@ -66,9 +66,12 @@ class ManifestParser:
                 "packages": {},
                 "base_dir": base_dir,
             }
+            top_build = raw_data.get("build") if isinstance(raw_data.get("build"), dict) else None
             for pkg_name, pkg_raw in raw_data["packages"].items():
                 pkg_data = dict(pkg_raw or {})
                 pkg_data["name"] = pkg_name
+                if top_build and not isinstance(pkg_data.get("build"), dict):
+                    pkg_data["build"] = dict(top_build)
 
                 pkg_units = dict(pkg_data.get("units", {}))
                 includes = pkg_data.get("include") or pkg_data.get("includes")
@@ -162,6 +165,7 @@ class ManifestParser:
             "post_uninstall": data.get("post_uninstall"),
             "on_env_change": data.get("on_env_change"),
             "unit_effects": dict(data.get("unit_effects", {})) if isinstance(data.get("unit_effects"), dict) else {},
+            "build": dict(data.get("build", {})) if isinstance(data.get("build"), dict) else {},
             "base_dir": base_dir,
             "manifest_path": os.path.join(os.path.abspath(base_dir), "manifest.json"),
         }

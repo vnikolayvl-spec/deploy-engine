@@ -17,7 +17,7 @@ from lib.core.deploy_engine_error import DeployEngineError
 class GitHubReleaseClient:
     """Клиент загрузки index.json и ассетов .depkg из HTTP-источников и GitHub Releases."""
 
-    USER_AGENT = "deploy-engine/4.0.0"
+    USER_AGENT = "deploy-engine/4.1.0"
     TIMEOUT_SEC = 30
 
     def __init__(
