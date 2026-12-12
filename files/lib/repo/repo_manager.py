@@ -88,7 +88,7 @@ class RepoManager:
             if not url.endswith(".json"):
                 url = url.rstrip("/") + "/index.json"
             headers = {}
-            tok = self.client.resolve_token(repo.get("token_env"))
+            tok = self.client.resolve_token(repo.get("token_env"), allow_git_fallback=False)
             if tok:
                 headers["Authorization"] = f"Bearer {tok}"
             raw, new_etag, not_mod = self.client.fetch_http_bytes(url, etag=etag, headers=headers)
@@ -166,8 +166,16 @@ class RepoManager:
             tag = entry.get("github_tag") or repo.get("tag", "repo")
             asset = entry.get("asset_name") or os.path.basename(raw_url)
             if raw_url.startswith(("https://", "http://")) and not self.client.resolve_token(repo.get("token_env")):
-                data, _, _ = self.client.fetch_http_bytes(raw_url)
-                return data or b""
+                try:
+                    data, _, _ = self.client.fetch_http_bytes(raw_url)
+                    return data or b""
+                except DeployEngineError as err:
+                    if not self.client.is_auth_or_not_found_error(err):
+                        raise
+                    data, _, _ = self.client.fetch_github_asset(
+                        repo["repo"], tag, asset, token_env=repo.get("token_env"), force_git_fallback=True
+                    )
+                    return data or b""
             data, _, _ = self.client.fetch_github_asset(
                 repo["repo"], tag, asset, token_env=repo.get("token_env")
             )
@@ -183,7 +191,7 @@ class RepoManager:
                 base += "/"
             full_url = urllib.parse.urljoin(base, raw_url)
         headers = {}
-        tok = self.client.resolve_token(repo.get("token_env"))
+        tok = self.client.resolve_token(repo.get("token_env"), allow_git_fallback=False)
         if tok:
             headers["Authorization"] = f"Bearer {tok}"
         data, _, _ = self.client.fetch_http_bytes(full_url, headers=headers)

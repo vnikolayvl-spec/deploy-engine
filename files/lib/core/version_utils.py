@@ -6,7 +6,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-DEFAULT_ENGINE_VERSION = "4.1.1"
+DEFAULT_ENGINE_VERSION = "4.2.0"
 
 _SEMVER_RE = re.compile(
     r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$"

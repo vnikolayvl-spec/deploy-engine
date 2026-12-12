@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 4.1.1) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 4.2.0) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -17,7 +17,7 @@
    - Юниты `data` (`/var/lib/de_<pkg>`) никогда не перезаписываются при переустановке.
    - Юниты `env` (`/etc/default/de_<pkg>/<pkg>.env`) обновляются неразрушающим образом (`EnvUpsertManager`), сброс — только по `--clean-env`.
    - Уже установленные зависимости (`requires`) автоматически пропускаются при `install` и `reinstall` (`DependencyGraph.resolve_install_order`).
-   - Токены доступа к репозиториям никогда не хранятся в `repos.json` (только имя переменной окружения `token_env`); загружаемые `.depkg` обязательно проверяются по `sha256` до безопасной staging-распаковки.
+   - Токены доступа к репозиториям никогда не хранятся в `repos.json` (только имя переменной окружения `token_env`; для GitHub поддерживается автоматический fallback на `git credential fill` со сбросом привилегий до `SUDO_USER`, отключаемый через `DE_DISABLE_GIT_CREDENTIAL=1`); загружаемые `.depkg` обязательно проверяются по `sha256` до безопасной staging-распаковки.
 
 ---
 
@@ -27,7 +27,7 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (4.1.0)
+├── VERSION.txt                # Номер версии (4.2.0)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
@@ -82,8 +82,10 @@ deploy-engine/
         │   ├── package_registry.py          # Центральный реестр пакетов, архивов, категорий и подсказок (suggest_similar)
         │   └── target_validator.py          # Валидация целей и мягкие предупреждения о ненайденных пакетах
         ├── repo/
+        │   ├── git_credential_resolver.py   # Неинтерактивное получение GitHub-токена из `git credential fill` (с fallback на SUDO_USER)
+        │   ├── platform_target.py           # Определение хост-платформы, разбор суффиксов abi3 и ранжирование совместимости
         │   ├── repo_config_store.py         # Управление repos.json и путями кэша (токены только через token_env)
-        │   ├── github_release_client.py     # Клиент HTTP и GitHub Releases API (ETag/304, Bearer <ENV>, способы А и Б)
+        │   ├── github_release_client.py     # Клиент HTTP и GitHub Releases API (ETag/304, ENV -> git credential fill, 401/403/404 fallback)
         │   ├── repo_index_builder.py        # Рекурсивный генератор index.json с категориями (category.json, sha256, patches[])
         │   ├── repo_registry_bridge.py      # Мост кэша репозиториев в PackageRegistry (папки repo/<r>/<cat> и алиасы)
         │   ├── repo_manager.py              # Обновление кэша, SemVer/priority резолвер и SHA-256 верификация .depkg
@@ -148,7 +150,7 @@ deploy-engine/
 
 ### Ключи командной строки
 - **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.1.0`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.2.0`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
 - **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).
@@ -200,3 +202,4 @@ deploy-engine/
 - `DE_REPOS_CACHE_DIR` — каталог кэша индексов и `.depkg` репозиториев (`/var/cache/de_deploy-engine/repos`).
 - `DE_GITHUB_API_BASE` — базовый URL GitHub Releases API (`https://api.github.com`).
 - `DE_GITHUB_WEB_BASE` — базовый URL прямых загрузок GitHub Releases (`https://github.com`).
+- `DE_DISABLE_GIT_CREDENTIAL` — отключение автополучения GitHub-токена через `git credential fill` (`1` / `true`).

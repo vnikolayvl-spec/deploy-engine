@@ -1,3 +1,10 @@
+[v4.2.0] - 2026-12-11
+- Добавлен модуль `GitCredentialResolver` (`files/lib/repo/git_credential_resolver.py`) для автоматического неинтерактивного получения GitHub-токена из системного `git credential fill` (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, таймаут 5 с): использует `~/.git-credentials` на серверах и `osxkeychain` на macOS без дублирования токенов в отдельных файлах.
+- Поддержана работа под `sudo`: если у `root` нет собственных учётных данных Git, запрос `git credential fill` автоматически повторяется от имени `SUDO_USER` со сбросом привилегий (`user=uid`, `group=gid`, `HOME` пользователя).
+- Обновлены `GitHubReleaseClient` и `RepoManager`: приоритет авторизации `ENV[token_env]` -> `git credential fill` (с кэшированием на время запуска), плюс прозрачный fallback на GitHub Releases API с токеном из `git credential fill` при HTTP `401`/`403`/`404` для приватных GitHub-репозиториев, подключённых без `--token-env`. Токен GitHub не передаётся сторонним HTTP-репозиториям.
+- Добавлена переменная окружения `DE_DISABLE_GIT_CREDENTIAL` (`1`/`true`) для явного отключения fallback на `git credential fill`.
+- Добавлены модульные тесты `tests/test_git_credentials.py`.
+
 [v4.1.1] - 2026-12-11
 - Исправлен вывод устаревшей версии `v3.1.1` при запуске установленного `deploy-engine --version`: файл `VERSION.txt` добавлен в `manifest.json` (`/opt/de_deploy-engine/VERSION.txt`), `DEFAULT_ENGINE_VERSION` в `files/lib/core/version_utils.py` синхронизирован с текущей версией, а описание `--help` в `files/main.py` использует `get_engine_version()`.
 - Добавлен регрессионный автотест согласованности версий (`VERSION.txt`, `manifest.json`, `DEFAULT_ENGINE_VERSION`).

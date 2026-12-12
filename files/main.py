@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-main.py: Единая точка входа Deploy Engine v4.1.1 (CLI + TUI).
+main.py: Единая точка входа Deploy Engine v4.2.0 (CLI + TUI).
 - При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, help) работает как CLI.
 - При запуске без CLI-команды или с флагом --tui (-u) открывает интерактивный TUI-интерфейс.
 - Обеспечивает сквозной перехват KeyboardInterrupt (Ctrl+C) с кодом выхода 130 без стектрейса.
