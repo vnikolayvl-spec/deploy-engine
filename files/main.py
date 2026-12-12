@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-main.py: Единая точка входа Deploy Engine v4.1.0 (CLI + TUI).
+main.py: Единая точка входа Deploy Engine v4.1.1 (CLI + TUI).
 - При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, help) работает как CLI.
 - При запуске без CLI-команды или с флагом --tui (-u) открывает интерактивный TUI-интерфейс.
 - Обеспечивает сквозной перехват KeyboardInterrupt (Ctrl+C) с кодом выхода 130 без стектрейса.
@@ -15,6 +15,7 @@ from lib.core.cli_dispatcher import dispatch_cli, load_engine_sources
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.engine import Engine
 from lib.core.execution_context import ExecutionContext
+from lib.core.version_utils import get_engine_version
 from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.remote.remote_deployer import RemoteDeployer
 from lib.utils import bootstrap_gui
@@ -31,7 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deploy-engine",
         description=(
-            "Deploy Engine v4.1.0: Модульный кроссплатформенный оркестратор и пакетный менеджер.\n"
+            f"Deploy Engine v{get_engine_version()}: Модульный кроссплатформенный оркестратор и пакетный менеджер.\n"
             "• Запуск без команды (или с флагом --tui) открывает интерактивный TUI-интерфейс.\n"
             "• Запуск с командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update) работает в CLI-режиме."
         ),

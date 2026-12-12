@@ -1,3 +1,7 @@
+[v4.1.1] - 2026-12-11
+- Исправлен вывод устаревшей версии `v3.1.1` при запуске установленного `deploy-engine --version`: файл `VERSION.txt` добавлен в `manifest.json` (`/opt/de_deploy-engine/VERSION.txt`), `DEFAULT_ENGINE_VERSION` в `files/lib/core/version_utils.py` синхронизирован с текущей версией, а описание `--help` в `files/main.py` использует `get_engine_version()`.
+- Добавлен регрессионный автотест согласованности версий (`VERSION.txt`, `manifest.json`, `DEFAULT_ENGINE_VERSION`).
+
 [v4.1.0] - 2026-12-10
 - Добавлен модуль `PlatformTarget` (`files/lib/repo/platform_target.py`): определение хост-платформы (`linux-x86_64`, `linux-arm64`, `darwin-arm64`, `darwin-x86_64`), нормализация тегов, разбор суффиксов `-<target>-abi3.depkg` и ранжирование совместимости (точный нативный `abi3` > `darwin-universal2` > pure-Python `any` с проверкой `python_min`).
 - `ManifestParser` и `RepoIndexBuilder` обновлены до `schema_version: 2`: `index.json` сохраняет поля `target`, `abi` (`pure`/`abi3`) и `python_min`, поддерживая публикацию мультиплатформенных Cython `abi3` и pure-Python архивов одной версии в одном репозитории.

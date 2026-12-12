@@ -1,7 +1,7 @@
 {
   "packages": {
     "deploy-engine": {
-      "version": "4.1.0",
+      "version": "4.1.1",
       "desc": "Модульный кроссплатформенный оркестратор развертывания пакетов, резервного копирования и TUI-управления",
       "sys_packages": {
         "linux": [
@@ -43,6 +43,7 @@
       ],
       "include": [
         "deploy.env",
+        "VERSION.txt",
         "files",
         "web",
         "deploy-engine.sh",
@@ -57,6 +58,12 @@
       "type": "env",
       "desc": "Системная конфигурация оркестратора Deploy Engine",
       "dest": "/etc/default/de_deploy-engine/deploy-engine.env"
+    },
+    "VERSION.txt": {
+      "type": "file",
+      "src": "VERSION.txt",
+      "desc": "Файл версии установленного ядра Deploy Engine",
+      "dest": "/opt/de_deploy-engine/VERSION.txt"
     },
     "files": {
       "type": "file",

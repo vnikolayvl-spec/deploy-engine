@@ -116,6 +116,19 @@ class TestPlatformAbi3(unittest.TestCase):
             best_py39, _, _ = RepoRegistryBridge.collect_candidates(repos, loader, host_target="linux-x86_64", host_py=(3, 9))
             self.assertEqual(best_py39["demo"]["repo_entry"]["filename"], "demo-4.1.0.depkg")
 
+    def test_engine_version_sync_and_manifest_unit(self) -> None:
+        from lib.core.version_utils import DEFAULT_ENGINE_VERSION, get_engine_version
+
+        engine_root = Path(__file__).resolve().parents[1]
+        version_txt = (engine_root / "VERSION.txt").read_text(encoding="utf-8").strip()
+        manifest = json.loads((engine_root / "manifest.json").read_text(encoding="utf-8"))
+        pkg_meta = manifest["packages"]["deploy-engine"]
+        self.assertEqual(pkg_meta["version"], version_txt)
+        self.assertEqual(DEFAULT_ENGINE_VERSION, version_txt)
+        self.assertEqual(get_engine_version(), version_txt)
+        self.assertIn("VERSION.txt", pkg_meta["include"])
+        self.assertEqual(manifest["units"]["VERSION.txt"]["dest"], "/opt/de_deploy-engine/VERSION.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
