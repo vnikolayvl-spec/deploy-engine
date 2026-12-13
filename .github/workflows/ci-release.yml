@@ -21,16 +21,13 @@ on:
         required: false
         default: false
         type: boolean
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "**/*.md"
-      - "CHANGELOG.txt"
-      - "COMMIT.txt"
   pull_request:
     branches:
       - main
+
+concurrency:
+  group: ci-release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: write

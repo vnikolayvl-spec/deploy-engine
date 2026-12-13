@@ -3,6 +3,7 @@
 - Поддержана работа под `sudo`: если у `root` нет собственных учётных данных Git, запрос `git credential fill` автоматически повторяется от имени `SUDO_USER` со сбросом привилегий (`user=uid`, `group=gid`, `HOME` пользователя).
 - Обновлены `GitHubReleaseClient` и `RepoManager`: приоритет авторизации `ENV[token_env]` -> `git credential fill` (с кэшированием на время запуска), плюс прозрачный fallback на GitHub Releases API с токеном из `git credential fill` при HTTP `401`/`403`/`404` для приватных GitHub-репозиториев, подключённых без `--token-env`. Токен GitHub не передаётся сторонним HTTP-репозиториям.
 - Добавлена переменная окружения `DE_DISABLE_GIT_CREDENTIAL` (`1`/`true`) для явного отключения fallback на `git credential fill`.
+- В `.github/workflows/ci-release.yml` убран автозапуск по `push` (публикация запускается всегда явно через `workflow_dispatch` / `devkit import deploy-engine` / `devkit release deploy-engine`) и добавлена `concurrency`-очередь по ветке.
 - Добавлены модульные тесты `tests/test_git_credentials.py`.
 
 [v4.1.1] - 2026-12-11
