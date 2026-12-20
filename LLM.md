@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 4.2.4) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 4.2.5) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -27,7 +27,7 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (4.2.4)
+├── VERSION.txt                # Номер версии (4.2.5)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
@@ -150,7 +150,7 @@ deploy-engine/
 
 ### Ключи командной строки
 - **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.2.4`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.2.5`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
 - **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).

@@ -1,3 +1,6 @@
+[v4.2.5] - 2026-12-20
+- В `.github/workflows/ci-release.yml` обновлены GitHub Actions на Node 24 (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`) и добавлены release-флаги Cython `-O2 -g0` с постобработкой `strip --strip-unneeded` (`strip -x` на macOS), что уменьшает размер Linux-архивов `deploy-engine-*-abi3.depkg` в ~4–5 раз (~3 МБ вместо ~15 МБ).
+
 [v4.2.4] - 2026-12-20
 - В `files/lib/config.py` (`_should_suppress_stderr_warning`) подавлено предупреждение о правах на чтение системного `deploy-engine.env` при вызове справочных команд (`--version`, `-V`, `version`, `--help`, `-h`, `help`) наравне с `--json` и `completion`.
 

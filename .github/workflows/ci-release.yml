@@ -41,10 +41,10 @@ jobs:
       matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - name: Клонирование deploy-engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Настройка Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -118,10 +118,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Клонирование deploy-engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Настройка Python 3.10 (Limited API abi3)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 
@@ -188,7 +188,7 @@ jobs:
                           from setuptools import Extension, setup
                           from Cython.Build import cythonize
                           specs = json.loads({json.dumps(json.dumps(specs))})
-                          exts = [Extension(s["name"], [s["source"]], define_macros=[("Py_LIMITED_API", "0x030A0000")], py_limited_api=True) for s in specs]
+                          exts = [Extension(s["name"], [s["source"]], define_macros=[("Py_LIMITED_API", "0x030A0000")], extra_compile_args=["-O2", "-g0"], py_limited_api=True) for s in specs]
                           setup(name="de_abi3", ext_modules=cythonize(exts, compiler_directives={{"language_level": "3", "annotation_typing": False}}, quiet=True))
                       """), encoding="utf-8")
                       try:
@@ -198,6 +198,7 @@ jobs:
                           )
                       finally:
                           shutil.rmtree(tmp_b, ignore_errors=True)
+                      strip_bin = shutil.which("strip")
                       for p in py_files:
                           c_file = p.with_suffix(".c")
                           if c_file.exists():
@@ -206,6 +207,9 @@ jobs:
                           if not abi3.is_file():
                               cands = sorted(p.parent.glob(f"{p.stem}.*.so"))
                               cands[0].rename(abi3)
+                          if strip_bin:
+                              strip_flag = "-x" if sys.platform == "darwin" else "--strip-unneeded"
+                              subprocess.run([strip_bin, strip_flag, str(abi3)], check=False)
                           p.unlink()
                           compiled_count += 1
 
@@ -228,7 +232,7 @@ jobs:
           PY
 
       - name: Выгрузка артефакта release-${{ matrix.target }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: dist-release
@@ -246,7 +250,7 @@ jobs:
       TAG: v${{ needs.test.outputs.version }}
     steps:
       - name: Загрузка собранных архивов
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
