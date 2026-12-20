@@ -46,6 +46,9 @@ class PackageCacheManager:
         }
         tmp_file = f"{self.cache_file_path}.tmp"
         try:
+            cache_dir = os.path.dirname(os.path.abspath(self.cache_file_path))
+            if cache_dir:
+                os.makedirs(cache_dir, exist_ok=True)
             with open(tmp_file, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
             os.replace(tmp_file, self.cache_file_path)

@@ -13,8 +13,12 @@ from types import ModuleType, SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files"))
 
+from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.engine import Engine
 from lib.core.execution_context import ExecutionContext
+from lib.dependencies.dependency_graph import DependencyGraph
+from lib.discovery.package_cache_manager import PackageCacheManager
+from lib.discovery.package_registry import PackageRegistry
 
 
 class TestDependenciesAndTabs(unittest.TestCase):
@@ -191,6 +195,59 @@ class TestDependenciesAndTabs(unittest.TestCase):
         modal.pkg_exec_status["setup-dyndns"] = "done"
         modal._refresh_pkg_tab_label("setup-dyndns")
         self.assertEqual(fake_tab_btn.label, "✅ setup-dyndns 🔒")
+
+    def test_installed_dependency_absent_from_single_archive_registry(self):
+        """
+        Проверяет установку одиночного пакета (например, .depkg), когда его зависимость
+        отсутствует в текущем реестре, но уже установлена в системе (state.json):
+        - подходящая установленная версия пропускается без ошибки;
+        - устаревшая установленная версия при отсутствии пакета в реестре вызывает ошибку;
+        - устаревшая установленная версия при наличии новой версии в реестре не пропускается.
+        """
+        reg = PackageRegistry()
+        reg.register({
+            "name": "de-devkit",
+            "version": "4.1.0",
+            "requires": ["de-lib>=3.1.0"],
+            "units": {},
+        })
+        graph = DependencyGraph(reg)
+
+        order_ok, skipped_ok = graph.resolve_install_order(
+            ["de-devkit"],
+            is_installed_fn=lambda n: {"version": "3.1.0", "namespace": "core/de-lib"} if n == "de-lib" else None,
+        )
+        self.assertEqual(order_ok, ["de-devkit"])
+        self.assertEqual(skipped_ok, ["core/de-lib"])
+
+        with self.assertRaises(DeployEngineError) as ctx_old:
+            graph.resolve_install_order(
+                ["de-devkit"],
+                is_installed_fn=lambda n: {"version": "3.0.0", "namespace": "core/de-lib"} if n == "de-lib" else None,
+            )
+        self.assertIn("3.0.0", str(ctx_old.exception))
+        self.assertIn(">=3.1.0", str(ctx_old.exception))
+
+        with self.assertRaises(DeployEngineError):
+            graph.resolve_install_order(["de-devkit"], is_installed_fn=lambda _n: None)
+
+        reg.register({"name": "de-lib", "version": "3.1.0", "requires": [], "units": {}})
+        order_upg, skipped_upg = graph.resolve_install_order(
+            ["de-devkit"],
+            is_installed_fn=lambda n: {"version": "3.0.0", "namespace": "de-lib"} if n == "de-lib" else None,
+        )
+        self.assertEqual(order_upg, ["de-lib", "de-devkit"])
+        self.assertEqual(skipped_upg, [])
+
+    def test_package_cache_manager_creates_missing_parent_dir(self):
+        """Проверяет автоматическое создание родительского каталога при сохранении packages.json."""
+        cache_path = os.path.join(self.test_dir, "nested", "state", "de_deploy-engine", "packages.json")
+        mgr = PackageCacheManager(cache_path)
+        self.assertTrue(mgr.save_cache({"demo": {"name": "demo", "version": "1.0.0"}}))
+        self.assertTrue(os.path.isfile(cache_path))
+        loaded = mgr.load_cache()
+        self.assertIsNotNone(loaded)
+        self.assertIn("demo", loaded["packages"])
 
     def test_all_deploy_engine_files_under_300_lines_and_no_ufe0f(self):
         """Проверяет, что все .py файлы в deploy-engine не превышают 300 строк и не содержат U+FE0F."""

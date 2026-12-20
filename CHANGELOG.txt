@@ -1,3 +1,7 @@
+[v4.2.2] - 2026-12-20
+- `DependencyGraph.resolve_install_order` / `resolve_order` (`files/lib/dependencies/dependency_graph.py`): при установке или переустановке одиночного `.depkg`-архива (или пакета вне полного каталога) уже установленные в системе зависимости из `requires` учитываются через `StateRepository` с проверкой SemVer-ограничений и автоматически пропускаются без ошибки «пакет не найден среди обнаруженных»; при несоответствии установленной версии ограничению в `requires` пакет в реестре обновляется либо выдаётся понятная ошибка о несовместимой версии.
+- `PackageCacheManager.save_cache` (`files/lib/discovery/package_cache_manager.py`): добавлено автоматическое создание родительского каталога (`os.makedirs(..., exist_ok=True)`) перед атомарной записью `packages.json.tmp`, что устраняет ошибку `FileNotFoundError` при первом запуске `deploy-engine list`/`scan` от обычного пользователя.
+
 [v4.2.1] - 2026-12-13
 - В `.github/workflows/ci-release.yml` убран автозапуск по `push` (публикация запускается всегда явно через `workflow_dispatch` / `devkit import deploy-engine` / `devkit release deploy-engine` с общим тегом `v<версия>`) и добавлена `concurrency`-очередь по ветке.
 
