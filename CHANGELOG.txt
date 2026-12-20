@@ -1,3 +1,8 @@
+[v4.3.0] - 2026-12-20
+- Разделён релизный конвейер `deploy-engine` по веткам (аналогично `deploy-packages`):
+  - `.github/workflows/ci-release.yml`: на рабочих ветках (включая `test`) релиз автоматически публикуется в скользящий pre-release тег `test` (с очисткой устаревших `.depkg` предыдущих версий и без перебивания `Latest`), а на `main`/`master` — сразу в стабильный тег `v<версия>` (поддерживается явный input `release_tag`).
+  - Добавлен `.github/workflows/promote-release.yml`: при слиянии `test` -> `main` (или ручном запуске `workflow_dispatch`) автоматически переносит готовые архивы текущей версии (`VERSION.txt`: Linux + macOS) из pre-release `test` в финальный стабильный релиз `v<версия>` (`Latest`) с проверкой `SHA256SUMS.txt` без повторной компиляции.
+
 [v4.2.5] - 2026-12-20
 - В `.github/workflows/ci-release.yml` обновлены GitHub Actions на Node 24 (`actions/checkout@v7`, `actions/setup-python@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`) и добавлены release-флаги Cython `-O2 -g0` с постобработкой `strip --strip-unneeded` (`strip -x` на macOS), что уменьшает размер Linux-архивов `deploy-engine-*-abi3.depkg` в ~4–5 раз (~3 МБ вместо ~15 МБ).
 

@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      release_tag:
+        description: "Тег GitHub Release (пусто = авто: v<версия> на main/master, test на остальных ветках)"
+        required: false
+        default: ""
+        type: string
   pull_request:
     branches:
       - main
@@ -39,6 +44,8 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       matrix: ${{ steps.meta.outputs.matrix }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Клонирование deploy-engine
         uses: actions/checkout@v7
@@ -81,6 +88,8 @@ jobs:
         env:
           RAW_MODE: ${{ inputs.build_mode || 'cython-abi3' }}
           RAW_MAC: ${{ inputs.include_macos || false }}
+          RAW_TAG: ${{ inputs.release_tag || '' }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           python3 - <<'PY'
           import json, os, pathlib
@@ -88,6 +97,18 @@ jobs:
           version = pathlib.Path("VERSION.txt").read_text(encoding="utf-8").strip()
           mode = os.environ.get("RAW_MODE") or "cython-abi3"
           inc_mac = str(os.environ.get("RAW_MAC", "false")).lower() == "true"
+          raw_tag = (os.environ.get("RAW_TAG") or "").strip()
+          ref_name = (os.environ.get("REF_NAME") or "").strip()
+
+          if raw_tag:
+              release_tag = raw_tag
+              is_prerelease = "true" if (release_tag == "test" or release_tag.endswith("-test")) else "false"
+          elif ref_name in ("main", "master"):
+              release_tag = f"v{version}"
+              is_prerelease = "false"
+          else:
+              release_tag = "test"
+              is_prerelease = "true"
 
           if mode == "pure":
               matrix = [{"target": "pure", "os": "ubuntu-22.04", "cython": False}]
@@ -105,6 +126,8 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"version={version}\n")
               fh.write(f"matrix={json.dumps(matrix)}\n")
+              fh.write(f"release_tag={release_tag}\n")
+              fh.write(f"is_prerelease={is_prerelease}\n")
           PY
 
   build:
@@ -247,7 +270,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TARGET_REPO: ${{ github.repository }}
       PKG_VERSION: ${{ needs.test.outputs.version }}
-      TAG: v${{ needs.test.outputs.version }}
+      TAG: ${{ needs.test.outputs.release_tag }}
+      IS_PRERELEASE: ${{ needs.test.outputs.is_prerelease }}
     steps:
       - name: Загрузка собранных архивов
         uses: actions/download-artifact@v8
@@ -283,13 +307,47 @@ jobs:
           print("\n".join(lines))
           PY
 
-          if ! gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
-            gh release create "${TAG}" \
-              --repo "${TARGET_REPO}" \
-              --target "${{ github.sha }}" \
-              --title "DeployEngine ${TAG}" \
-              --notes "Автоматический релиз DeployEngine ${TAG} (поддержка Cython abi3 и pure Python)."
+          if [ "${TAG}" = "test" ]; then
+            TITLE="DeployEngine (test: v${PKG_VERSION})"
+            NOTES="Тестовый pre-release DeployEngine v${PKG_VERSION} (для промоушена в prod при слиянии в main)."
+          else
+            TITLE="DeployEngine ${TAG}"
+            NOTES="Автоматический релиз DeployEngine ${TAG} (поддержка Cython abi3 и pure Python)."
           fi
+
+          if ! gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            CREATE_ARGS=(
+              release create "${TAG}"
+              --repo "${TARGET_REPO}"
+              --target "${{ github.sha }}"
+              --title "${TITLE}"
+              --notes "${NOTES}"
+            )
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh "${CREATE_ARGS[@]}"
+          elif [ "${TAG}" = "test" ]; then
+            gh release edit "${TAG}" \
+              --repo "${TARGET_REPO}" \
+              --prerelease \
+              --target "${{ github.sha }}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}"
+
+            # Удаляем устаревшие .depkg предыдущих версий из скользящего тега test
+            gh release view "${TAG}" --repo "${TARGET_REPO}" --json assets --jq '.assets[].name' \
+              | while IFS= read -r asset; do
+                  case "${asset}" in
+                    "deploy-engine-${PKG_VERSION}-"*.depkg|"deploy-engine-${PKG_VERSION}.depkg"|SHA256SUMS.txt|"")
+                      ;;
+                    deploy-engine-*.depkg)
+                      gh release delete-asset "${TAG}" "${asset}" --repo "${TARGET_REPO}" --yes || true
+                      ;;
+                  esac
+                done
+          fi
+
           gh release upload "${TAG}" dist-release/*.depkg dist-release/SHA256SUMS.txt \
             --repo "${TARGET_REPO}" \
             --clobber

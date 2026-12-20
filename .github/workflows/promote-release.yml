@@ -1,0 +1,145 @@
+name: Промоушен протестированного релиза DeployEngine в prod (v<версия>)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "CHANGELOG.txt"
+      - "COMMIT.txt"
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: "Тег исходного (тестового) GitHub Release"
+        required: false
+        default: "test"
+        type: string
+      target_tag:
+        description: "Тег целевого (prod) GitHub Release (пусто = авто v<версия> из VERSION.txt)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-release-promote-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Перенос готовых архивов из test в v<версия>
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_REPO: ${{ github.repository }}
+      SOURCE_TAG: ${{ inputs.source_tag || 'test' }}
+      RAW_TARGET_TAG: ${{ inputs.target_tag || '' }}
+    steps:
+      - name: Клонирование deploy-engine
+        uses: actions/checkout@v7
+
+      - name: Определение версии и целевого тега
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+
+          version = pathlib.Path("VERSION.txt").read_text(encoding="utf-8").strip()
+          raw_target = (os.environ.get("RAW_TARGET_TAG") or "").strip()
+          target_tag = raw_target or f"v{version}"
+          source_tag = (os.environ.get("SOURCE_TAG") or "test").strip()
+
+          if source_tag == target_tag:
+              raise SystemExit(f"Ошибка: source_tag и target_tag совпадают ({source_tag}).")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"source_tag={source_tag}\n")
+              fh.write(f"target_tag={target_tag}\n")
+          print(f"Промоушен DeployEngine v{version}: {source_tag} -> {target_tag}")
+          PY
+
+      - name: Загрузка, проверка SHA-256 и публикация стабильного релиза
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          SRC_TAG: ${{ steps.meta.outputs.source_tag }}
+          DST_TAG: ${{ steps.meta.outputs.target_tag }}
+        run: |
+          mkdir -p dist-promote
+          if ! gh release view "${SRC_TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            echo "❌ Исходный релиз '${SRC_TAG}' не найден. Сначала соберите v${PKG_VERSION} на ветке test или запустите ci-release.yml на main." >&2
+            exit 1
+          fi
+
+          gh release download "${SRC_TAG}" \
+            --repo "${TARGET_REPO}" \
+            --pattern "deploy-engine-${PKG_VERSION}-*.depkg" \
+            --dir dist-promote 2>/dev/null || true
+          gh release download "${SRC_TAG}" \
+            --repo "${TARGET_REPO}" \
+            --pattern "deploy-engine-${PKG_VERSION}.depkg" \
+            --dir dist-promote 2>/dev/null || true
+          gh release download "${SRC_TAG}" \
+            --repo "${TARGET_REPO}" \
+            --pattern "SHA256SUMS.txt" \
+            --dir dist-promote 2>/dev/null || true
+
+          python3 - <<'PY'
+          import hashlib, os, pathlib, sys
+
+          version = os.environ["PKG_VERSION"]
+          src_tag = os.environ["SRC_TAG"]
+          out_dir = pathlib.Path("dist-promote")
+          archives = sorted(out_dir.glob("*.depkg"))
+          if not archives:
+              print(
+                  f"❌ Архивы deploy-engine v{version} не найдены в релизе '{src_tag}'. "
+                  "Сначала соберите релиз на ветке test (или запустите ci-release.yml на main).",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          expected = {}
+          sums_file = out_dir / "SHA256SUMS.txt"
+          if sums_file.is_file():
+              for raw in sums_file.read_text(encoding="utf-8").splitlines():
+                  parts = raw.strip().split()
+                  if len(parts) >= 2:
+                      expected[parts[1]] = parts[0].lower()
+
+          verified_lines = []
+          for arc in archives:
+              actual = hashlib.sha256(arc.read_bytes()).hexdigest().lower()
+              if arc.name in expected and expected[arc.name] != actual:
+                  print(
+                      f"❌ Несовпадение SHA-256 для {arc.name}: ожидалось {expected[arc.name]}, получено {actual}",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              verified_lines.append(f"{actual}  {arc.name}")
+
+          sums_file.write_text("\n".join(verified_lines) + "\n", encoding="utf-8")
+          print(f"✅ Проверено {len(archives)} архивов для v{version}:")
+          print("\n".join(verified_lines))
+          PY
+
+          if ! gh release view "${DST_TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            gh release create "${DST_TAG}" \
+              --repo "${TARGET_REPO}" \
+              --target "${{ github.sha }}" \
+              --latest \
+              --title "DeployEngine ${DST_TAG}" \
+              --notes "Стабильный релиз DeployEngine ${DST_TAG} (промоушен проверенных архивов из '${SRC_TAG}')."
+          else
+            gh release edit "${DST_TAG}" \
+              --repo "${TARGET_REPO}" \
+              --prerelease=false \
+              --latest \
+              --title "DeployEngine ${DST_TAG}"
+          fi
+
+          gh release upload "${DST_TAG}" dist-promote/*.depkg dist-promote/SHA256SUMS.txt \
+            --repo "${TARGET_REPO}" \
+            --clobber

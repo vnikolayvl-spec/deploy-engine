@@ -1,4 +1,4 @@
-# 🤖 Deploy Engine (версия 4.2.5) — Техническая спецификация для LLM
+# 🤖 Deploy Engine (версия 4.3.0) — Техническая спецификация для LLM
 
 Данный документ описывает архитектуру, модульную структуру, правила разработки, ключи CLI и переменные окружения `deploy-engine` для языковых моделей и разработчиков.
 
@@ -27,13 +27,14 @@
 deploy-engine/
 ├── manifest.json              # Манифест для самоустановки движка в /opt/de_deploy-engine
 ├── deploy.env                 # Шаблон системной конфигурации (/etc/default/de_deploy-engine/deploy-engine.env)
-├── VERSION.txt                # Номер версии (4.2.5)
+├── VERSION.txt                # Номер версии (4.3.0)
 ├── COMMIT.txt                 # Описание текущего релиза
 ├── CHANGELOG.txt              # История изменений по версиям
 ├── README.md                  # Пользовательская документация с описанием всех ключей и ENV
 ├── LLM.md                     # Архитектурная спецификация для ИИ (этот файл)
 ├── .github/workflows/
-│   └── ci-release.yml         # CI-проверки Python, unittest и публикация deploy-engine-<ver>.depkg
+│   ├── ci-release.yml         # CI-проверки Python, unittest и публикация в pre-release test (на test) или v<ver> (на main)
+│   └── promote-release.yml    # Автопромоушен проверенных архивов из test в стабильный релиз v<ver> при merge в main
 ├── scripts/
 │   ├── deploy-engine.sh       # Системный CLI лаунчер -> {{SYS_BIN}}/deploy-engine
 │   └── deploy-ui.sh           # Системный TUI лаунчер -> {{SYS_BIN}}/deploy-ui
@@ -150,7 +151,7 @@ deploy-engine/
 
 ### Ключи командной строки
 - **Позиционные аргументы (`pos_args`)**: команда (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `tui`, `version`, `help`) и цели (`<pkg>`, `<repo>/<pkg>`, `<pkg>:<unit>` или путь к `.depkg`/`.tar.gz`).
-- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.2.5`).
+- **`--version`, `-V`**: вывод текущей версии Deploy Engine (`v4.3.0`).
 - **`--tui`, `-u`**: принудительный запуск TUI.
 - **`--info`, `-i [ПАКЕТ]`**: вывод подробной карточки пакета в CLI.
 - **`--preset`**: открыть/показать/применить пресет из внутреннего хранилища вместо системного `.env` (для команды `config`).
