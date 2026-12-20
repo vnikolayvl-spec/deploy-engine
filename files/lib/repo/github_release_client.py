@@ -18,7 +18,7 @@ from lib.repo.git_credential_resolver import GitCredentialResolver
 class GitHubReleaseClient:
     """Клиент загрузки index.json и ассетов .depkg из HTTP-источников и GitHub Releases."""
 
-    USER_AGENT = "deploy-engine/4.2.2"
+    USER_AGENT = "deploy-engine/4.2.4"
     TIMEOUT_SEC = 30
 
     def __init__(

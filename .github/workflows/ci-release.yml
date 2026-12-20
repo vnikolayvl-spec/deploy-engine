@@ -110,7 +110,7 @@ jobs:
   build:
     name: Сборка release-архива (${{ matrix.target }})
     needs: test
-    if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || inputs.publish_release == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -237,11 +237,12 @@ jobs:
   publish:
     name: Публикация GitHub Release
     needs: [test, build]
-    if: ${{ github.event_name != 'pull_request' && inputs.publish_release != false }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.publish_release == true || inputs.publish_release == 'true') }}
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ github.token }}
       TARGET_REPO: ${{ github.repository }}
+      PKG_VERSION: ${{ needs.test.outputs.version }}
       TAG: v${{ needs.test.outputs.version }}
     steps:
       - name: Загрузка собранных архивов
@@ -253,13 +254,27 @@ jobs:
 
       - name: Генерация SHA256SUMS.txt и публикация в GitHub Release
         run: |
+          mkdir -p dist-existing
+          if gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
+            gh release download "${TAG}" \
+              --repo "${TARGET_REPO}" \
+              --pattern "deploy-engine-${PKG_VERSION}-*.depkg" \
+              --dir dist-existing 2>/dev/null || true
+          fi
+
           python3 - <<'PY'
           import hashlib, pathlib
           out_dir = pathlib.Path("dist-release")
-          lines = []
+          existing_dir = pathlib.Path("dist-existing")
+          by_name = {}
+          for p in sorted(existing_dir.glob("*.depkg")):
+              by_name[p.name] = p
           for p in sorted(out_dir.glob("*.depkg")):
-              sha = hashlib.sha256(p.read_bytes()).hexdigest()
-              lines.append(f"{sha}  {p.name}")
+              by_name[p.name] = p
+          lines = []
+          for name in sorted(by_name):
+              sha = hashlib.sha256(by_name[name].read_bytes()).hexdigest()
+              lines.append(f"{sha}  {name}")
           (out_dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
           print("\n".join(lines))
           PY
@@ -267,6 +282,7 @@ jobs:
           if ! gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
             gh release create "${TAG}" \
               --repo "${TARGET_REPO}" \
+              --target "${{ github.sha }}" \
               --title "DeployEngine ${TAG}" \
               --notes "Автоматический релиз DeployEngine ${TAG} (поддержка Cython abi3 и pure Python)."
           fi

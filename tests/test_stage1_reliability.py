@@ -70,6 +70,19 @@ class TestStage1Reliability(unittest.TestCase):
         self.assertIn("Предупреждение: нет прав на чтение", err_text)
         self.assertEqual(err_text.count("Предупреждение: нет прав на чтение"), 1)
 
+        for quiet_argv in (
+            ["deploy-engine", "--version"],
+            ["deploy-engine", "-V"],
+            ["deploy-engine", "version"],
+            ["deploy-engine", "--help"],
+        ):
+            de_config._WARNED_PERMISSION_PATHS.clear()
+            quiet_buf = io.StringIO()
+            with mock.patch("sys.stderr", quiet_buf), mock.patch("sys.argv", quiet_argv):
+                with mock.patch.object(Path, "is_file", side_effect=PermissionError(13, "Permission denied")):
+                    self.assertIsNone(de_config._safe_is_file(fake_path))
+            self.assertEqual(quiet_buf.getvalue(), "", f"Ожидался пустой stderr для {quiet_argv}")
+
     def test_parse_env_file_handles_permission_error_and_auto(self):
         """parse_env_file отсекает #AUTO# и безопасно обрабатывает PermissionError."""
         env_path = os.path.join(self.test_dir, "test.env")
