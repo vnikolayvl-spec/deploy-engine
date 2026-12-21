@@ -86,10 +86,8 @@ class FileInstaller:
         if not os.path.exists(dest_path):
             os.makedirs(dest_path, mode=mode, exist_ok=True)
             self.transaction_manager.record_created_dir(dest_path)
-        try:
-            os.chmod(dest_path, mode)
-        except OSError:
-            pass
+        try: os.chmod(dest_path, mode)
+        except OSError: pass
         self.context.log_verbose(f"Создана директория: {dest_path} ({oct(mode)})")
         return True
 
@@ -165,9 +163,7 @@ class FileInstaller:
                 else:
                     self.transaction_manager.record_created_file(dest_path)
 
-                shutil.copytree(
-                    src_path, dest_path, symlinks=True, dirs_exist_ok=True, ignore=self._ignore_special_files
-                )
+                shutil.copytree(src_path, dest_path, symlinks=True, dirs_exist_ok=True, ignore=self._ignore_special_files)
                 self._normalize_tree_permissions(dest_path)
                 self.context.log_verbose(f"Установлена директория: {dest_path} (0o755)")
                 return True
@@ -190,23 +186,26 @@ class FileInstaller:
                 self.transaction_manager.record_created_file(dest_path)
 
             macros = context_vars or {"{{SYS_BIN}}": SYS_BIN, "{{SYS_SYSTEMD}}": SYS_SYSTEMD}
+            effective_mode = 0o755 if (os.path.basename(dest_path) == "main.py" or dest_path.endswith(".sh")) else mode
+            tmp_path = f"{dest_path}.de_tmp"
             try:
                 with open(src_path, "r", encoding="utf-8") as f_src:
                     content = f_src.read()
                 for marker, real_val in macros.items():
                     content = content.replace(marker, real_val)
-                with open(dest_path, "w", encoding="utf-8") as f_dest:
+                with open(tmp_path, "w", encoding="utf-8") as f_dest:
                     f_dest.write(content)
             except UnicodeDecodeError:
-                shutil.copy2(src_path, dest_path)
-
-            effective_mode = 0o755 if (os.path.basename(dest_path) == "main.py" or dest_path.endswith(".sh")) else mode
-            os.chmod(dest_path, effective_mode)
+                shutil.copy2(src_path, tmp_path)
+            os.chmod(tmp_path, effective_mode)
+            os.replace(tmp_path, dest_path)
             if unit_type == "script" or (effective_mode & 0o111):
                 self.clear_macos_quarantine(dest_path, recursive=False)
             self.context.log_verbose(f"Установлен файл: {dest_path} ({oct(effective_mode)})")
             return True
         except Exception as err:
+            if os.path.exists(f"{dest_path}.de_tmp"):
+                os.remove(f"{dest_path}.de_tmp")
             raise DeployEngineError(f"Ошибка при установке {src_path} -> {dest_path}: {err}")
 
     def _install_symlink(self, link_path: str, target_path: str) -> bool:

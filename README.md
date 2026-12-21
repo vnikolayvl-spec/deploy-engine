@@ -1,4 +1,4 @@
-# 🔧 Deploy Engine (версия 4.3.0)
+# 🔧 Deploy Engine (версия 4.4.0)
 
 **Deploy Engine** — модульный, кроссплатформенный и автономный оркестратор развертывания инфраструктуры и пакетный менеджер в концепции **Infrastructure-as-Code (IaC)** на Python.
 
@@ -112,7 +112,7 @@
 | `--reveal` | — | Показать секретные значения без маскирования (используется вместе с `config --show`) |
 | `--apply` | — | Применить `.env` в систему и выполнить политику `on_env_change` без переустановки пакета (для `config`) |
 | `--no-apply` | — | Отключить предложение применить изменения и перезапустить службу после закрытия редактора (`config`) |
-| `--tag` | `<ТЕГ>` | Тег GitHub Release (по умолчанию `repo`, используется в `repo add` и `repo build`) |
+| `--tag` | `<ТЕГ>` | Тег GitHub Release (по умолчанию `repo`, поддерживает специальное значение `latest` для последнего стабильного релиза `/releases/latest`; используется в `repo add` и `repo build`) |
 | `--priority` | `<ЧИСЛО>` | Приоритет источника репозитория при равенстве SemVer-версий (по умолчанию `100`, для `repo add`) |
 | `--token-env` | `<VAR>` | Имя переменной окружения с токеном доступа (для приватных GitHub/HTTP репозиториев; для GitHub при пустой ENV автоматически используется `git credential fill`, сам токен в `repos.json` не сохраняется) |
 | `--base-url` | `<URL>` | Базовый URL для генерации ссылок в `index.json` (для `repo build`) |
@@ -188,11 +188,13 @@ sudo python3 deploy-engine/files/main.py install ./my-service-1.2.0.depkg
 sudo python3 deploy-engine/files/main.py config my-service --apply
 sudo python3 deploy-engine/files/main.py config my-service --preset --apply
 
-# Работа с репозиториями и GitHub Releases
+# Работа с репозиториями и GitHub Releases (включая самообновление deploy-engine)
 deploy-engine repo build ./dist --base-url https://packages.example.com
 deploy-engine repo add official github:org/deploy-packages --tag repo --token-env DE_GITHUB_TOKEN --priority 100
+deploy-engine repo add engine github:org/deploy-engine --tag latest --priority 100
 deploy-engine update
 sudo deploy-engine install official/my-service
+sudo deploy-engine upgrade deploy-engine
 
 # Резервное копирование и восстановление
 python3 deploy-engine/files/main.py backup all -c "Перед обновлением"

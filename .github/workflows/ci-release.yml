@@ -273,6 +273,14 @@ jobs:
       TAG: ${{ needs.test.outputs.release_tag }}
       IS_PRERELEASE: ${{ needs.test.outputs.is_prerelease }}
     steps:
+      - name: Клонирование deploy-engine для генерации index.json
+        uses: actions/checkout@v7
+
+      - name: Настройка Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
       - name: Загрузка собранных архивов
         uses: actions/download-artifact@v8
         with:
@@ -280,9 +288,9 @@ jobs:
           merge-multiple: true
           path: dist-release
 
-      - name: Генерация SHA256SUMS.txt и публикация в GitHub Release
+      - name: Генерация SHA256SUMS.txt, index.json и публикация в GitHub Release
         run: |
-          mkdir -p dist-existing
+          mkdir -p dist-existing dist-index
           if gh release view "${TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
             gh release download "${TAG}" \
               --repo "${TARGET_REPO}" \
@@ -291,9 +299,10 @@ jobs:
           fi
 
           python3 - <<'PY'
-          import hashlib, pathlib
+          import hashlib, pathlib, shutil
           out_dir = pathlib.Path("dist-release")
           existing_dir = pathlib.Path("dist-existing")
+          idx_dir = pathlib.Path("dist-index")
           by_name = {}
           for p in sorted(existing_dir.glob("*.depkg")):
               by_name[p.name] = p
@@ -301,11 +310,16 @@ jobs:
               by_name[p.name] = p
           lines = []
           for name in sorted(by_name):
-              sha = hashlib.sha256(by_name[name].read_bytes()).hexdigest()
+              src = by_name[name]
+              shutil.copy2(src, idx_dir / name)
+              sha = hashlib.sha256(src.read_bytes()).hexdigest()
               lines.append(f"{sha}  {name}")
           (out_dir / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
           print("\n".join(lines))
           PY
+
+          python3 files/main.py repo build dist-index
+          cp dist-index/index.json dist-release/index.json
 
           if [ "${TAG}" = "test" ]; then
             TITLE="DeployEngine (test: v${PKG_VERSION})"
@@ -339,7 +353,7 @@ jobs:
             gh release view "${TAG}" --repo "${TARGET_REPO}" --json assets --jq '.assets[].name' \
               | while IFS= read -r asset; do
                   case "${asset}" in
-                    "deploy-engine-${PKG_VERSION}-"*.depkg|"deploy-engine-${PKG_VERSION}.depkg"|SHA256SUMS.txt|"")
+                    "deploy-engine-${PKG_VERSION}-"*.depkg|"deploy-engine-${PKG_VERSION}.depkg"|SHA256SUMS.txt|index.json|"")
                       ;;
                     deploy-engine-*.depkg)
                       gh release delete-asset "${TAG}" "${asset}" --repo "${TARGET_REPO}" --yes || true
@@ -348,6 +362,6 @@ jobs:
                 done
           fi
 
-          gh release upload "${TAG}" dist-release/*.depkg dist-release/SHA256SUMS.txt \
+          gh release upload "${TAG}" dist-release/*.depkg dist-release/SHA256SUMS.txt dist-release/index.json \
             --repo "${TARGET_REPO}" \
             --clobber

@@ -1,3 +1,9 @@
+[v4.4.0] - 2026-12-20
+- **Подключение `deploy-engine` как штатного репозитория для самообновления (`deploy-engine update && deploy-engine upgrade deploy-engine`)**:
+  - `GitHubReleaseClient` (`files/lib/repo/github_release_client.py`): добавлена поддержка специального значения `--tag latest` (обращение к `/releases/latest` в GitHub API и `/releases/latest/download/<asset>` для прямых ссылок), позволяющая стабильному каналу автоматически отслеживать последний не-prerelease релиз `v*`.
+  - `.github/workflows/ci-release.yml` и `.github/workflows/promote-release.yml`: добавлена автоматическая генерация и публикация `index.json` (schema v2) через `files/main.py repo build` рядом с `.depkg` и `SHA256SUMS.txt` как в тестовом релизе `test`, так и в стабильных релизах `v<версия>`.
+  - `FileInstaller` (`files/lib/installer/file_installer.py`): запись одиночных файлов переведена на атомарную подмену через временный файл `.de_tmp` + `os.replace` для безопасного самообновления работающих скриптов и бинарников.
+
 [v4.3.0] - 2026-12-20
 - Разделён релизный конвейер `deploy-engine` по веткам (аналогично `deploy-packages`):
   - `.github/workflows/ci-release.yml`: на рабочих ветках (включая `test`) релиз автоматически публикуется в скользящий pre-release тег `test` (с очисткой устаревших `.depkg` предыдущих версий и без перебивания `Latest`), а на `main`/`master` — сразу в стабильный тег `v<версия>` (поддерживается явный input `release_tag`).

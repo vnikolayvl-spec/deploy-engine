@@ -18,7 +18,7 @@ from lib.repo.git_credential_resolver import GitCredentialResolver
 class GitHubReleaseClient:
     """Клиент загрузки index.json и ассетов .depkg из HTTP-источников и GitHub Releases."""
 
-    USER_AGENT = "deploy-engine/4.3.0"
+    USER_AGENT = "deploy-engine/4.4.0"
     TIMEOUT_SEC = 30
 
     def __init__(
@@ -109,7 +109,10 @@ class GitHubReleaseClient:
             raise DeployEngineError(f"Сетевая ошибка при обращении к '{url}': {err.reason}")
 
     def _fetch_github_release_meta(self, repo_slug: str, tag: str, token: str, etag: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool]:
-        url = f"{self.api_base}/repos/{repo_slug}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+        if str(tag or "").strip().lower() == "latest":
+            url = f"{self.api_base}/repos/{repo_slug}/releases/latest"
+        else:
+            url = f"{self.api_base}/repos/{repo_slug}/releases/tags/{urllib.parse.quote(tag, safe='')}"
         headers = {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
@@ -166,7 +169,10 @@ class GitHubReleaseClient:
         if token:
             return self._fetch_github_asset_via_api(repo_slug, tag, asset_name, token, etag=etag)
 
-        direct_url = f"{self.web_base}/{repo_slug}/releases/download/{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(asset_name, safe='')}"
+        if str(tag or "").strip().lower() == "latest":
+            direct_url = f"{self.web_base}/{repo_slug}/releases/latest/download/{urllib.parse.quote(asset_name, safe='')}"
+        else:
+            direct_url = f"{self.web_base}/{repo_slug}/releases/download/{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(asset_name, safe='')}"
         try:
             return self.fetch_http_bytes(direct_url, etag=etag)
         except DeployEngineError as err:

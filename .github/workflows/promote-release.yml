@@ -125,6 +125,8 @@ jobs:
           print("\n".join(verified_lines))
           PY
 
+          python3 files/main.py repo build dist-promote
+
           if ! gh release view "${DST_TAG}" --repo "${TARGET_REPO}" >/dev/null 2>&1; then
             gh release create "${DST_TAG}" \
               --repo "${TARGET_REPO}" \
@@ -140,6 +142,6 @@ jobs:
               --title "DeployEngine ${DST_TAG}"
           fi
 
-          gh release upload "${DST_TAG}" dist-promote/*.depkg dist-promote/SHA256SUMS.txt \
+          gh release upload "${DST_TAG}" dist-promote/*.depkg dist-promote/SHA256SUMS.txt dist-promote/index.json \
             --repo "${TARGET_REPO}" \
             --clobber

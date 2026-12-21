@@ -207,6 +207,45 @@ class TestGitCredentialAutoAuth(unittest.TestCase):
         self.assertEqual(blob, b"ARCHIVE_BYTES")
         self.assertEqual(seen_http_auth, [None])
 
+    def test_github_latest_tag_routes_and_atomic_file_replace(self):
+        from lib.core.execution_context import ExecutionContext
+        from lib.installer.file_installer import FileInstaller
+
+        seen_api = []
+
+        def api_opener(req, timeout=30):
+            seen_api.append(req.full_url)
+            if req.full_url.endswith("/releases/latest"):
+                meta = {"assets": [{"name": "index.json", "url": "https://api.github.com/repos/org/eng/releases/assets/99"}]}
+                return _make_response(json.dumps(meta).encode("utf-8"))
+            return _make_response(b'{"schema_version": 2, "packages": {"deploy-engine": []}}')
+
+        client_api = GitHubReleaseClient(opener=api_opener)
+        with mock.patch.dict(os.environ, {"GH_TOK": "tok_latest"}, clear=True):
+            data, _, _ = client_api.fetch_github_asset("org/eng", "latest", "index.json", token_env="GH_TOK")
+        self.assertIn(b"deploy-engine", data)
+        self.assertEqual(seen_api[0], "https://api.github.com/repos/org/eng/releases/latest")
+
+        seen_pub = []
+        client_pub = GitHubReleaseClient(opener=lambda req, timeout=30: (seen_pub.append(req.full_url) or _make_response(b"{}")))
+        client_pub.fetch_github_asset("org/eng", "latest", "index.json", token_env=None)
+        self.assertEqual(seen_pub[0], "https://github.com/org/eng/releases/latest/download/index.json")
+
+        # Атомарная замена одиночного файла через os.replace (создаёт новый inode)
+        with tempfile.TemporaryDirectory(prefix="de_atomic_") as tmp:
+            src = os.path.join(tmp, "src.sh")
+            dst = os.path.join(tmp, "dst.sh")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\necho new\n")
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\necho old\n")
+            old_ino = os.stat(dst).st_ino
+            inst = FileInstaller(context=ExecutionContext(non_interactive=True))
+            inst.install_file(src, dst, mode=0o755, unit_type="script")
+            self.assertNotEqual(os.stat(dst).st_ino, old_ino)
+            self.assertFalse(os.path.exists(f"{dst}.de_tmp"))
+            self.assertIn("echo new", open(dst, encoding="utf-8").read())
+
 
 if __name__ == "__main__":
     unittest.main()
