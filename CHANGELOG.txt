@@ -1,3 +1,10 @@
+[v4.4.1] - 2026-12-20
+- **Устойчивое обновление нескольких репозиториев (`RepoManager.update_all`)**: ошибка отдельного источника (например, отсутствие стабильного `Latest` релиза с `index.json` в канале `engine`) больше не прерывает обновление остальных подключённых репозиториев — выводится предупреждение `❗`, а фатальная ошибка поднимается только если не удалось обновить ни один включённый репозиторий. В `GitHubReleaseClient` уточнено сообщение при HTTP 404 для `--tag latest`.
+- **Скрытие пустых категорий (0 пакетов)**:
+  - `InfrastructureTree` (`files/lib/ui/package_tree.py`): в TUI-дереве рекурсивно скрываются категории и подкатегории без активных и совместимых с текущей ОС пакетов.
+  - `RepoRegistryBridge` (`files/lib/repo/repo_registry_bridge.py`) и `RepoIndexBuilder` (`files/lib/repo/repo_index_builder.py`): пустые категории (без пакетов или без совместимых под текущую платформу артефактов) не попадают в `index.json` и не регистрируются в реестре.
+  - `EngineBridge.get_state` (`web/engine_bridge.py`): в ответе веб-UI возвращаются только непустые категории.
+
 [v4.4.0] - 2026-12-20
 - **Подключение `deploy-engine` как штатного репозитория для самообновления (`deploy-engine update && deploy-engine upgrade deploy-engine`)**:
   - `GitHubReleaseClient` (`files/lib/repo/github_release_client.py`): добавлена поддержка специального значения `--tag latest` (обращение к `/releases/latest` в GitHub API и `/releases/latest/download/<asset>` для прямых ссылок), позволяющая стабильному каналу автоматически отслеживать последний не-prerelease релиз `v*`.

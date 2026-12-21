@@ -18,7 +18,7 @@ from lib.repo.git_credential_resolver import GitCredentialResolver
 class GitHubReleaseClient:
     """Клиент загрузки index.json и ассетов .depkg из HTTP-источников и GitHub Releases."""
 
-    USER_AGENT = "deploy-engine/4.4.0"
+    USER_AGENT = "deploy-engine/4.4.1"
     TIMEOUT_SEC = 30
 
     def __init__(
@@ -109,7 +109,8 @@ class GitHubReleaseClient:
             raise DeployEngineError(f"Сетевая ошибка при обращении к '{url}': {err.reason}")
 
     def _fetch_github_release_meta(self, repo_slug: str, tag: str, token: str, etag: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool]:
-        if str(tag or "").strip().lower() == "latest":
+        is_latest = str(tag or "").strip().lower() == "latest"
+        if is_latest:
             url = f"{self.api_base}/repos/{repo_slug}/releases/latest"
         else:
             url = f"{self.api_base}/repos/{repo_slug}/releases/tags/{urllib.parse.quote(tag, safe='')}"
@@ -117,7 +118,15 @@ class GitHubReleaseClient:
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
         }
-        raw, new_etag, not_mod = self.fetch_http_bytes(url, etag=etag, headers=headers)
+        try:
+            raw, new_etag, not_mod = self.fetch_http_bytes(url, etag=etag, headers=headers)
+        except DeployEngineError as err:
+            if is_latest and "HTTP 404" in str(err):
+                raise DeployEngineError(
+                    f"Ошибка HTTP 404: стабильный релиз 'latest' не найден в '{repo_slug}' "
+                    f"(убедитесь, что опубликован не-prerelease релиз с флагом Latest)."
+                )
+            raise
         if not_mod or raw is None:
             return None, new_etag, True
         try:

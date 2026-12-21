@@ -84,9 +84,15 @@ class InfrastructureTree(Tree):
         self._mount_directory_branch(self.root, tree_structure)
         TreeStateKeeper.restore(self, snapshot, populate_restore_fn=self._populate_restore_group)
 
+    @classmethod
+    def _has_visible_packages(cls, branch_dict: dict) -> bool:
+        if any(p_info.get("active", True) for _, p_info in branch_dict.get("packages", {}).values()):
+            return True
+        return any(sub.get("active", True) and cls._has_visible_packages(sub) for sub in branch_dict.get("folders", {}).values())
+
     def _mount_directory_branch(self, parent_node: TreeNode, branch_dict: dict) -> None:
         for folder_name, f_node_data in sorted(branch_dict.get("folders", {}).items(), key=lambda item: (item[1].get("order", 100), item[0])):
-            if not f_node_data.get("active", True):
+            if not f_node_data.get("active", True) or not self._has_visible_packages(f_node_data):
                 continue
             desc_suffix = f" ({f_node_data['desc']})" if f_node_data.get("desc") else ""
             full_path = f_node_data.get("full_path") or folder_name

@@ -99,9 +99,6 @@ class RepoIndexBuilder:
             dirs[:] = sorted(d for d in dirs if not d.startswith((".", "_")))
             rel_dir = cls._normalize_rel_dir(abs_dir, cur_root)
 
-            if rel_dir and "category.json" in files:
-                cls._ensure_category_chain(categories_map, rel_dir, abs_dir, cat_parser)
-
             for fname in sorted(files):
                 full_path = os.path.join(cur_root, fname)
                 if not os.path.isfile(full_path) or not ArchivePackageLoader.is_archive_filename(fname):

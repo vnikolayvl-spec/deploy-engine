@@ -172,7 +172,8 @@ class EngineBridge:
                 "units": [], "backups": backups_by_pkg.get(name, []),
             })
 
-        categories = {k: str((v or {}).get("desc") or "") for k, v in (eng.folders or {}).items()}
+        used_cats = {p["category"] for p in packages_out if p.get("category")}
+        categories = {k: str((v or {}).get("desc") or "") for k, v in (eng.folders or {}).items() if k in used_cats}
         roots = self._detect_search_roots() or [eng.provider.get_paths().get("state_dir", "")]
         return {
             "engine_version": get_engine_version(),

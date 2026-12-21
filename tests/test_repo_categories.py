@@ -194,6 +194,53 @@ class TestRepoCategories(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_empty_categories_hidden_in_index_bridge_and_tui_tree(self):
+        from lib.repo.repo_registry_bridge import RepoRegistryBridge
+        from lib.ui.package_tree import InfrastructureTree
+
+        empty_dir = os.path.join(self.dist_dir, "empty-cat")
+        os.makedirs(empty_dir, exist_ok=True)
+        with open(os.path.join(empty_dir, "category.json"), "w", encoding="utf-8") as fh:
+            json.dump({"name": "empty-cat", "title": "Пустая категория", "order": 50}, fh, ensure_ascii=False)
+
+        res = RepoIndexBuilder.build_index(self.dist_dir)
+        self.assertNotIn("empty-cat", res["index"]["categories"])
+
+        # В удалённом индексе категория с несовместимым под текущую ОС пакетом также скрывается
+        idx_sample = {
+            "categories": {
+                "linux-only": {"name": "linux-only", "title": "Только Linux", "order": 10},
+                "mac-ok": {"name": "mac-ok", "title": "Для macOS", "order": 20},
+            },
+            "packages": {
+                "lin-tool": [{"version": "1.0.0", "target": "linux-x86_64", "abi": "abi3", "category": "linux-only"}],
+                "mac-tool": [{"version": "1.0.0", "target": "darwin-arm64", "abi": "abi3", "category": "mac-ok"}],
+            },
+        }
+        repos = [{"name": "r1", "type": "github", "priority": 100, "enabled": True}]
+        _, _, folders_meta = RepoRegistryBridge.collect_candidates(
+            repos, lambda _name: idx_sample, host_target="darwin-arm64", host_py=(3, 11)
+        )
+        self.assertIn("repo/r1/mac-ok", folders_meta)
+        self.assertNotIn("repo/r1/linux-only", folders_meta)
+
+        # В TUI-дереве ветки без видимых пакетов (включая вложенные) не монтируются
+        self.assertFalse(InfrastructureTree._has_visible_packages({"folders": {}, "packages": {}, "active": True}))
+        self.assertFalse(
+            InfrastructureTree._has_visible_packages(
+                {"folders": {"sub": {"folders": {}, "packages": {}, "active": True}}, "packages": {}, "active": True}
+            )
+        )
+        self.assertTrue(
+            InfrastructureTree._has_visible_packages(
+                {
+                    "folders": {"sub": {"folders": {}, "packages": {"p1": ("p1", {"active": True})}, "active": True}},
+                    "packages": {},
+                    "active": True,
+                }
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

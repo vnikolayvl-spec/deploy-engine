@@ -246,6 +246,41 @@ class TestGitCredentialAutoAuth(unittest.TestCase):
             self.assertFalse(os.path.exists(f"{dst}.de_tmp"))
             self.assertIn("echo new", open(dst, encoding="utf-8").read())
 
+    def test_update_all_continues_on_single_repo_error_and_fails_when_all_fail(self):
+        from lib.core.deploy_engine_error import DeployEngineError
+
+        def opener(req, timeout=30):
+            if "/releases/latest" in req.full_url:
+                raise _http_error(req.full_url, 404)
+            return _make_response(b'{"schema_version": 2, "packages": {"pkg-a": []}}')
+
+        with tempfile.TemporaryDirectory(prefix="de_upd_all_") as tmp:
+            store = RepoConfigStore(
+                repos_file=os.path.join(tmp, "repos.json"),
+                cache_dir=os.path.join(tmp, "cache"),
+            )
+            store.add_repo("good1", "github:org/p1", tag="repo-test", priority=120)
+            store.add_repo("broken", "github:org/eng", tag="latest", priority=110)
+            store.add_repo("good2", "github:org/p2", tag="repo", priority=100)
+            mgr = RepoManager(store=store, client=GitHubReleaseClient(opener=opener))
+            logs = []
+            with mock.patch.object(GitCredentialResolver, "fill_from_git", return_value="tok_test"):
+                res = mgr.update_all(log_fn=logs.append)
+            by_name = {r["name"]: r for r in res}
+            self.assertEqual(by_name["good1"]["status"], "updated")
+            self.assertEqual(by_name["good2"]["status"], "updated")
+            self.assertEqual(by_name["broken"]["status"], "error")
+            self.assertIn("latest", by_name["broken"]["error"])
+            self.assertTrue(any("ошибка обновления" in line for line in logs))
+
+            # Если упали все включённые репозитории — поднимается ошибка
+            store.remove_repo("good1")
+            store.remove_repo("good2")
+            with mock.patch.object(GitCredentialResolver, "fill_from_git", return_value="tok_test"):
+                with self.assertRaises(DeployEngineError) as ctx:
+                    mgr.update_all()
+            self.assertIn("стабильный релиз 'latest' не найден", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

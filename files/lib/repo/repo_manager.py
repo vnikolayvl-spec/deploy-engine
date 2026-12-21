@@ -113,16 +113,28 @@ class RepoManager:
         return {"name": name, "status": "updated", "packages": len(parsed.get("packages", {}))}
 
     def update_all(self, log_fn=None) -> List[Dict[str, Any]]:
-        """Обновляет все включённые репозитории из repos.json."""
+        """Обновляет все включённые репозитории из repos.json (ошибка одного не прерывает остальные)."""
         results: List[Dict[str, Any]] = []
+        ok_count = 0
+        errors: List[str] = []
         for repo in self.store.load_repos():
             if not repo.get("enabled", True):
                 continue
-            res = self.update_repo(repo)
-            results.append(res)
-            if callable(log_fn):
-                st = "актуален (304)" if res["status"] == "not_modified" else "обновлён"
-                log_fn(f"🔄 Репозиторий '{res['name']}': {st} (пакетов: {res['packages']})")
+            try:
+                res = self.update_repo(repo)
+                results.append(res)
+                ok_count += 1
+                if callable(log_fn):
+                    st = "актуален (304)" if res["status"] == "not_modified" else "обновлён"
+                    log_fn(f"🔄 Репозиторий '{res['name']}': {st} (пакетов: {res['packages']})")
+            except DeployEngineError as err:
+                err_msg = str(err)
+                errors.append(f"{repo['name']}: {err_msg}")
+                results.append({"name": repo["name"], "status": "error", "packages": 0, "error": err_msg})
+                if callable(log_fn):
+                    log_fn(f"❗ Репозиторий '{repo['name']}': ошибка обновления — {err_msg}")
+        if errors and ok_count == 0:
+            raise DeployEngineError(errors[0] if len(errors) == 1 else "; ".join(errors))
         return results
 
     def load_cached_index(self, repo_name: str) -> Optional[Dict[str, Any]]:

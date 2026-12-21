@@ -120,6 +120,12 @@ class RepoRegistryBridge:
                 if prev is None or (ver_tuple, top_rank, prio) > (prev[0], prev[1], prev[2]):
                     best_by_name[pkg_name] = (ver_tuple, top_rank, prio, pkg_meta)
 
+        used_folders = set()
+        for pkg_meta in by_repo_pkg.values():
+            parts = [p for p in str(pkg_meta.get("folder_path") or "").split("/") if p]
+            for idx in range(len(parts)):
+                used_folders.add("/".join(parts[: idx + 1]))
+        folders_meta = {k: v for k, v in folders_meta.items() if k in used_folders}
         return {k: v[3] for k, v in best_by_name.items()}, by_repo_pkg, folders_meta
 
     @classmethod
