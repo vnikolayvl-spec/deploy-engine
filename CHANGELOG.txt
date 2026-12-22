@@ -1,3 +1,12 @@
+[v4.5.0] - 2026-12-21
+- **Удалённое управление репозиториями (`--remote <host> repo ...` и `--remote <host> update`)**:
+  - В `files/lib/core/cli_dispatcher.py` перехват `--remote` выполняется до локальных обработчиков `repo` и `update`, благодаря чему удалённые операции с репозиториями работают без локального `sudo` (и без предупреждения о правах на системный `deploy-engine.env` в `files/lib/config.py`).
+  - Добавлен модуль `files/lib/remote/remote_cmd_builder.py` (проброс флагов `--tag`, `--priority`, `--token-env`, `--base-url`, `--only`, `--unit-type`, `--with-hooks`, выбор `sudo` только при `id -u != 0`, пропуск SCP для пакетов из удалённых репозиториев в Full Mode).
+  - В `SSHClient` (`files/lib/remote/ssh_client.py`) добавлена поддержка интерактивного TTY (`-t`) для запроса пароля `sudo` на удалённом сервере при работе из терминала (в `--json`/`--yes`/TUI сохраняется `BatchMode=yes`).
+- **Общий каталог профилей серверов (`manifest.json`)**:
+  - В секцию `dirs` добавлен `{{DATA_DIR}}/servers` (`/var/lib/de_deploy-engine/servers`, `mode: "1777"`) для единого JSON-хранилища профилей `de_common.ServerInventoryStore`.
+- Добавлены юнит-тесты `tests/test_remote_repo_and_servers.py`.
+
 [v4.4.1] - 2026-12-20
 - **Устойчивое обновление нескольких репозиториев (`RepoManager.update_all`)**: ошибка отдельного источника (например, отсутствие стабильного `Latest` релиза с `index.json` в канале `engine`) больше не прерывает обновление остальных подключённых репозиториев — выводится предупреждение `❗`, а фатальная ошибка поднимается только если не удалось обновить ни один включённый репозиторий. В `GitHubReleaseClient` уточнено сообщение при HTTP 404 для `--tag latest`.
 - **Скрытие пустых категорий (0 пакетов)**:

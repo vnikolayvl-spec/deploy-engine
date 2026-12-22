@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Optional
 from lib.config import DEFAULT_REMOTE_ENGINE_DIR, ENGINE_ROOT_DIR, LOCAL_ENV_DIR
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.execution_context import ExecutionContext
+from lib.remote.remote_cmd_builder import (
+    build_remote_cli_flags,
+    build_remote_sudo_exec,
+    collect_local_sync_items,
+    should_use_interactive_tty,
+)
 from lib.remote.ssh_client import SSHClient
 
 
@@ -105,52 +111,18 @@ class RemoteDeployer:
         except Exception:
             return {"os_family": "linux", "distro_id": "debian"}
 
-    def _build_cli_flags(self) -> str:
-        """Формирует строку флагов CLI из ExecutionContext для удаленного вызова main.py."""
-        flag_map = [
-            ("--dry-run", self.context.dry_run), ("--purge", self.context.purge),
-            ("--clean-env", self.context.clean_env), ("--rescan", self.context.rescan),
-            ("--json", self.context.json_output), ("--verbose", self.context.verbose),
-            ("--yes", bool(self.context.non_interactive or getattr(self.context, "in_tui", False))),
-            ("--list", bool(getattr(self.context, "list_backups", False))),
-        ]
-        flags = [f for f, cond in flag_map if cond]
-        if getattr(self.context, "comment", ""):
-            flags.append(f"--comment {shlex.quote(self.context.comment)}")
-        if getattr(self.context, "backup_selector", None):
-            flags.append(f"--backup {shlex.quote(str(self.context.backup_selector))}")
-        return " ".join(flags)
+    def _build_cli_flags(self, action: str = "", extra_args=None) -> str:
+        """Формирует строку флагов CLI из ExecutionContext и extra_args для удаленного вызова main.py."""
+        return build_remote_cli_flags(self.context, action=action, extra_args=extra_args)
+
+    def _run_remote_cmd(self, command: str, capture_output: bool = False) -> Any:
+        if not capture_output and isinstance(self.ssh_client, SSHClient) and should_use_interactive_tty(self.context):
+            return self.ssh_client.run_command(command, capture_output=False, interactive=True)
+        return self.ssh_client.run_command(command, capture_output=capture_output)
 
     def _sync_packages_and_env_to_remote(self, remote_engine_dir: str, targets: List[str], engine=None) -> None:
-        """Передает выбранные папки пакетов и локальные пресеты deploy-engine/env/<pkg>.env в серверный deploy-engine."""
-        pkg_dirs: Dict[str, str] = {}
-        env_files: Dict[str, str] = {}
-        if engine and getattr(engine, "registry", None):
-            to_collect = list(targets)
-            try:
-                valid = [t for t in targets if engine.registry.has(t)]
-                if valid:
-                    to_collect = engine.dep_graph.resolve_order(valid)
-            except Exception:
-                pass
-            for t in to_collect:
-                if engine.registry.has(t):
-                    p_info = engine.registry.get(t)
-                    pname = p_info.get("name", t.split("/")[-1])
-                    bdir = p_info.get("base_dir", "")
-                    if bdir and os.path.isdir(bdir):
-                        rel_folder = p_info.get("folder_path", "")
-                        rel_dest = os.path.join(rel_folder, pname) if rel_folder else pname
-                        pkg_dirs[rel_dest] = os.path.abspath(bdir)
-                    preset = os.path.join(LOCAL_ENV_DIR, f"{pname}.env")
-                    if os.path.isfile(preset):
-                        env_files[f"{pname}.env"] = preset
-
-        if os.path.isdir(LOCAL_ENV_DIR):
-            for fname in os.listdir(LOCAL_ENV_DIR):
-                if fname.endswith(".env") and fname not in env_files:
-                    env_files[fname] = os.path.join(LOCAL_ENV_DIR, fname)
-
+        """Передает локальные папки пакетов (не из удаленных репозиториев) и локальные .env-пресеты на сервер."""
+        pkg_dirs, env_files = collect_local_sync_items(targets, engine, LOCAL_ENV_DIR)
         if not pkg_dirs and not env_files:
             return
 
@@ -166,8 +138,13 @@ class RemoteDeployer:
             self.ssh_client.scp_file(sync_archive, remote_tmp)
             target_data_root = "/var/lib/de_deploy-engine" if remote_engine_dir.startswith("/opt/de_deploy-engine") else remote_engine_dir
             q_data = shlex.quote(target_data_root)
-            cmd = f"sudo mkdir -p {q_data}/packages {q_data}/env && sudo tar -xzf {remote_tmp} -C {q_data} && sudo chmod 700 {q_data}/env 2>/dev/null || true && rm -f {remote_tmp}"
-            self.ssh_client.run_command(cmd, capture_output=False)
+            cmd = (
+                'SUDO=$([ "$(id -u)" -eq 0 ] && echo "" || echo "sudo") && '
+                f"$SUDO mkdir -p {q_data}/packages {q_data}/env && "
+                f"$SUDO tar -xzf {remote_tmp} -C {q_data} && "
+                f"$SUDO chmod 700 {q_data}/env 2>/dev/null || true; rm -f {remote_tmp}"
+            )
+            self._run_remote_cmd(cmd, capture_output=False)
         finally:
             if os.path.exists(sync_archive):
                 try:
@@ -175,26 +152,28 @@ class RemoteDeployer:
                 except OSError:
                     pass
 
-    def execute_remote(self, targets: List[str], action: str = "install", engine=None) -> None:
+    def execute_remote(self, targets: List[str], action: str = "install", engine=None, extra_args=None) -> None:
         """Выполняет операцию на удаленном сервере в Полном или Сокращенном режиме."""
         remote_engine_dir = self.ensure_action_supported(action)
         if remote_engine_dir:
-            self._execute_full_mode(remote_engine_dir, targets, action, engine=engine)
+            self._execute_full_mode(remote_engine_dir, targets, action, engine=engine, extra_args=extra_args)
         else:
             self._execute_reduced_mode(targets, action, engine=engine)
 
-    def _execute_full_mode(self, remote_engine_dir: str, targets: List[str], action: str, engine=None) -> None:
+    def _execute_full_mode(
+        self, remote_engine_dir: str, targets: List[str], action: str, engine=None, extra_args=None
+    ) -> None:
         """Полный режим: использует установленный deploy-engine в /opt/de_deploy-engine (или --remote-dir)."""
         self.context.log(f"🌐 [ПОЛНЫЙ РЕЖИМ] Сервер {self.ssh_client.target_host} (движок: {remote_engine_dir})")
         if action in ("install", "reinstall", "info", "scan") and not getattr(self.context, "list_backups", False):
             self._sync_packages_and_env_to_remote(remote_engine_dir, targets, engine=engine)
 
-        flags_str = self._build_cli_flags()
+        flags_str = self._build_cli_flags(action=action, extra_args=extra_args)
         targets_str = " ".join(shlex.quote(t) for t in targets)
         rescan_flag = "--rescan" if action in ("install", "reinstall", "info") else ""
-        q_eng = shlex.quote(remote_engine_dir)
-        remote_cmd = f"cd {q_eng} && ENTRY=$([ -f main.py ] && echo main.py || echo deploy.py) && sudo python3 \"$ENTRY\" {action} {targets_str} {rescan_flag} {flags_str}".strip()
-        self.ssh_client.run_command(remote_cmd, capture_output=False)
+        parts = [p for p in (action, targets_str, rescan_flag, flags_str) if p]
+        remote_cmd = build_remote_sudo_exec(remote_engine_dir, " ".join(parts))
+        self._run_remote_cmd(remote_cmd, capture_output=False)
 
     def _execute_reduced_mode(self, targets: List[str], action: str, engine=None) -> None:
         """Сокращенный режим: временный бандл в /tmp/de_deploy_run (только install, uninstall, reinstall, list)."""

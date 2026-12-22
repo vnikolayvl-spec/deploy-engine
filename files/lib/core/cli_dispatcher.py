@@ -150,6 +150,12 @@ def dispatch_cli(
         return
 
     engine = Engine(context)
+    if args.remote and action in ("repo", "update"):
+        if action == "repo" and not targets:
+            raise DeployEngineError("Укажите подкоманду repo (list|add|remove|enable|disable) для удаленной операции.")
+        deployer = RemoteDeployer(args.remote, context, remote_dir=args.remote_dir)
+        deployer.execute_remote(targets, action, engine=engine, extra_args=args)
+        return
     if action == "repo":
         RepoCliHandler.handle_repo(engine, targets, args)
         return
@@ -176,7 +182,7 @@ def dispatch_cli(
             targets, context.backup_selector = extract_restore_selector(engine, targets, args.backup_selector)
         if action not in ("list", "scan", "upgrade") and not args.list_backups and not targets:
             raise DeployEngineError(f"Укажите имена пакетов (или 'all') для удаленной операции '{action}'.")
-        deployer.execute_remote(targets, action, engine=engine)
+        deployer.execute_remote(targets, action, engine=engine, extra_args=args)
         return
 
     if action == "list":

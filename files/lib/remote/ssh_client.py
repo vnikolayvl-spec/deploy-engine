@@ -36,9 +36,14 @@ class SSHClient:
 
         return user, host, port
 
-    def _build_ssh_cmd(self, command: str) -> List[str]:
-        """Формирует массив аргументов для вызова ssh."""
-        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+    def _build_ssh_cmd(self, command: str, interactive: bool = False) -> List[str]:
+        """Формирует массив аргументов для вызова ssh (с -t для интерактивного sudo или BatchMode=yes)."""
+        cmd = ["ssh"]
+        if interactive:
+            cmd.append("-t")
+        else:
+            cmd.extend(["-o", "BatchMode=yes"])
+        cmd.extend(["-o", "StrictHostKeyChecking=accept-new"])
         if self.port != 22:
             cmd.extend(["-p", str(self.port)])
         if self.identity_file:
@@ -49,12 +54,18 @@ class SSHClient:
         cmd.append(command)
         return cmd
 
-    def run_command(self, command: str, capture_output: bool = False) -> subprocess.CompletedProcess:
+    def run_command(
+        self,
+        command: str,
+        capture_output: bool = False,
+        interactive: bool = False,
+    ) -> subprocess.CompletedProcess:
         """Выполняет удаленную команду по SSH."""
         if not shutil.which("ssh"):
             raise DeployEngineError("ssh клиент не установлен в локальной системе.")
 
-        cmd = self._build_ssh_cmd(command)
+        use_tty = bool(interactive and not capture_output)
+        cmd = self._build_ssh_cmd(command, interactive=use_tty)
         try:
             return subprocess.run(
                 cmd,

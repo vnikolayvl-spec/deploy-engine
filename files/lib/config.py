@@ -37,12 +37,14 @@ def is_auto_value(value: Optional[str]) -> bool:
     return (value or "").strip() == AUTO_VALUE_MARKER
 
 
-_QUIET_WARNING_TOKENS = frozenset({"--json", "completion", "--version", "-V", "version", "--help", "-h", "help"})
+_QUIET_WARNING_TOKENS = frozenset({
+    "--json", "completion", "--version", "-V", "version", "--help", "-h", "help", "--remote", "-r",
+})
 
 
 def _should_suppress_stderr_warning() -> bool:
-    """Подавляет текстовые предупреждения в stderr для машинного и справочного вывода (--json/--version/--help/completion)."""
-    return any(arg in _QUIET_WARNING_TOKENS for arg in sys.argv[1:])
+    """Подавляет текстовые предупреждения в stderr для машинного, справочного и --remote вывода."""
+    return any(arg in _QUIET_WARNING_TOKENS or arg.startswith("--remote=") for arg in sys.argv[1:])
 
 
 def _warn_permission_once(filepath: str) -> None:
