@@ -1,3 +1,19 @@
+[v4.6.0] - 2026-12-25
+- **Единое и предсказуемое применение прав `mode`/`chmod` из `manifest.json`**:
+  - `UnitPathResolver` (`files/lib/installer/unit_path_resolver.py`): добавлены утилиты `has_explicit_mode`, `compute_parent_dir_mode` (`0700`/`0750`/`0755` по битам `mode & 0o040` и `mode & 0o004`) и `ensure_dir_exec_bits` (`mode | ((mode & 0o444) >> 2)`).
+  - `EnvUpsertManager` (`files/lib/env/env_upsert_manager.py`), `EnvReloadService` и `EnvEditorModal`: убрано жёсткое перезаписывание прав `.env` в `0600`/`0700` — теперь уважается явный `mode` из манифеста (или текущие права существующего файла при `config --apply` и сохранении в TUI), а права родительского каталога вычисляются согласованно.
+  - `FileInstaller` и `DataUnitInstaller`: при явно указанном `mode` права применяются к `.sh`/`main.py`, директориям и существующим `data`-файлам/каталогам без перезаписи данных и без расширения прав шире заданного `mode`.
+- **Управляемый Python `venv` (общий по умолчанию + опционально изолированный)**:
+  - `lib/config.py`: убрана подмена `DE_VENV_PATH="./.venv"` из `DEFAULT_CONFIG`; путь по умолчанию перенесён из `files/.venv` в `{{OPT_DIR}}/de_deploy-engine/venv` (не затирается при обновлении ядра).
+  - `PythonPackageManager` (`files/lib/dependencies/python_pkg_manager.py`): поддержано поле манифеста `"venv": "shared" | "isolated"` (`{{OPT_DIR}}/de_<pkg>/venv`), автосоздание venv через `python3 -m venv` и установка `python_packages` через `<venv>/bin/python -m pip install` (устраняет ошибки PEP 668 `externally-managed-environment`).
+  - Добавлены макросы `{{VENV_PATH}}`, `{{PKG_VENV}}`, `{{PKG_PYTHON}}` в `HookContext`, `SelectiveUnitRunner` и `Engine`; обновлены `bootstrap_gui()` и лаунчеры `scripts/deploy-engine.sh` и `scripts/deploy-ui.sh`.
+- **Единая шина событий (`deploy-engine event ...`) и решение проблемы порядка установки мягких зависимостей**:
+  - Добавлен пакет модулей `files/lib/events/` (`EventSubscriptionStore`, `EventBus`, `EventCliHandler`) и реестр подписок `{{DATA_DIR}}/events/subscriptions.json` (`/var/lib/de_deploy-engine/events/subscriptions.json`, сохраняется при обновлении `deploy-engine`, изолируется в `--sandbox`).
+  - В `manifest.json` поддержана декларативная секция `"events": {"emits": [...], "subscriptions": [...]}` с транзакционной регистрацией (LIFO-откат `TransactionManager`) и автоматическим удалением подписок при `uninstall` (`PackageUninstaller`).
+  - Реализованы встроенные события жизненного цикла (`pkg.installed`, `pkg.upgraded`, `pkg.uninstalled`, `pkg.env_changed` и их адресные формы `:<pkg>`), точное сопоставление и wildcard-шаблоны (`fnmatchcase`, например `vpn.*`, `pkg.*`).
+  - Реализован CLI `deploy-engine event emit|list|subscribe|unsubscribe|enable|disable|sync` (с флагами `--data`, `--source`, `--strict`, `--cmd`, `--id`, `--package`, `--timeout`, `--priority`), разделение подписок `origin: "manifest" | "manual"` (сохранение ручных подписок и статуса ручного `disable` при `sync`), запрет `rm` и защита от рекурсии (`DE_EVENT_DEPTH <= 3`).
+- Добавлены модульные тесты `tests/test_v46_mode_and_venv.py` и `tests/test_v46_event_bus.py`.
+
 [v4.5.0] - 2026-12-21
 - **Удалённое управление репозиториями (`--remote <host> repo ...` и `--remote <host> update`)**:
   - В `files/lib/core/cli_dispatcher.py` перехват `--remote` выполняется до локальных обработчиков `repo` и `update`, благодаря чему удалённые операции с репозиториями работают без локального `sudo` (и без предупреждения о правах на системный `deploy-engine.env` в `files/lib/config.py`).

@@ -60,20 +60,26 @@ class FileInstaller:
         subprocess.run(["xattr", flag, "com.apple.quarantine", target_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
     @staticmethod
-    def _normalize_tree_permissions(dest_dir: str) -> None:
-        """Авто-права внутри files/: директориям 0755 (+rX), main.py и *.sh 0755 (+x), на macOS снятие карантина."""
+    def _normalize_tree_permissions(dest_dir: str, mode: int = 0o755, mode_explicit: bool = False) -> None:
+        """Выставляет права внутри директории: при явном mode не расширяет права шире него, иначе 0755/0644."""
         parent_pkg_dir = os.path.dirname(dest_dir)
+        dir_mode = (mode | ((mode & 0o444) >> 2)) if mode_explicit else 0o755
+        file_mode = (mode & ~0o111) if mode_explicit else None
+        exec_mode = mode if mode_explicit else 0o755
         if os.path.basename(parent_pkg_dir).startswith("de_") and os.path.isdir(parent_pkg_dir):
-            try: os.chmod(parent_pkg_dir, 0o755)
-            except OSError: pass
+            if not mode_explicit or (dir_mode & 0o055):
+                try: os.chmod(parent_pkg_dir, 0o755)
+                except OSError: pass
         for root, dirs, files in os.walk(dest_dir):
             for dp in [root] + [os.path.join(root, d) for d in dirs if not os.path.islink(os.path.join(root, d))]:
-                try: os.chmod(dp, 0o755)
+                try: os.chmod(dp, dir_mode)
                 except OSError: pass
             for fname in files:
                 fp = os.path.join(root, fname)
                 if not os.path.islink(fp):
-                    try: os.chmod(fp, 0o755 if (fname == "main.py" or fname.endswith(".sh")) else (stat.S_IMODE(os.stat(fp).st_mode) | 0o644))
+                    is_exec = fname == "main.py" or fname.endswith(".sh")
+                    target_m = exec_mode if is_exec else (file_mode if file_mode is not None else (stat.S_IMODE(os.stat(fp).st_mode) | 0o644))
+                    try: os.chmod(fp, target_m)
                     except OSError: pass
         target_xattr = parent_pkg_dir if os.path.basename(parent_pkg_dir).startswith("de_") else dest_dir
         FileInstaller.clear_macos_quarantine(target_xattr, recursive=True)
@@ -132,12 +138,12 @@ class FileInstaller:
                     os.chmod(c_path, c_mode)
         return created_dirs
 
-    def install_file(self, src_path: str, dest_path: str, mode: int = 0o644, unit_type: str = "file", symlink_target: Optional[str] = None, context_vars: Optional[Dict[str, str]] = None) -> bool:
+    def install_file(self, src_path: str, dest_path: str, mode: int = 0o644, unit_type: str = "file", symlink_target: Optional[str] = None, context_vars: Optional[Dict[str, str]] = None, mode_explicit: bool = False) -> bool:
         """Устанавливает файл, директорию или симлинк с сохранением бэкапа и регистрацией в транзакции."""
         if unit_type == "dir":
             return self.install_dir_unit(dest_path, mode)
         if unit_type == "data":
-            return self.data_installer.install_data_unit(src_path, dest_path, mode)
+            return self.data_installer.install_data_unit(src_path, dest_path, mode, mode_explicit=mode_explicit)
         if unit_type == "symlink":
             return self._install_symlink(dest_path, symlink_target or src_path)
 
@@ -164,8 +170,8 @@ class FileInstaller:
                     self.transaction_manager.record_created_file(dest_path)
 
                 shutil.copytree(src_path, dest_path, symlinks=True, dirs_exist_ok=True, ignore=self._ignore_special_files)
-                self._normalize_tree_permissions(dest_path)
-                self.context.log_verbose(f"Установлена директория: {dest_path} (0o755)")
+                self._normalize_tree_permissions(dest_path, mode=mode, mode_explicit=mode_explicit)
+                self.context.log_verbose(f"Установлена директория: {dest_path} ({oct(mode if mode_explicit else 0o755)})")
                 return True
 
             if os.path.exists(dest_path) or os.path.islink(dest_path):
@@ -186,7 +192,7 @@ class FileInstaller:
                 self.transaction_manager.record_created_file(dest_path)
 
             macros = context_vars or {"{{SYS_BIN}}": SYS_BIN, "{{SYS_SYSTEMD}}": SYS_SYSTEMD}
-            effective_mode = 0o755 if (os.path.basename(dest_path) == "main.py" or dest_path.endswith(".sh")) else mode
+            effective_mode = mode if mode_explicit else (0o755 if (os.path.basename(dest_path) == "main.py" or dest_path.endswith(".sh")) else mode)
             tmp_path = f"{dest_path}.de_tmp"
             try:
                 with open(src_path, "r", encoding="utf-8") as f_src:
@@ -264,12 +270,10 @@ class FileInstaller:
             return True
         dest_dir = os.path.dirname(dest_path)
         if dest_dir and not os.path.exists(dest_dir):
-            os.makedirs(dest_dir, exist_ok=True)
-            self.transaction_manager.record_created_dir(dest_dir)
+            os.makedirs(dest_dir, exist_ok=True); self.transaction_manager.record_created_dir(dest_dir)
         if os.path.exists(dest_path) or os.path.islink(dest_path):
             backup_path = f"{dest_path}.de_bak"
-            self._clean_backup_path(backup_path)
-            shutil.copy2(dest_path, backup_path)
+            self._clean_backup_path(backup_path); shutil.copy2(dest_path, backup_path)
             self.transaction_manager.record_backup(dest_path, backup_path)
         else:
             self.transaction_manager.record_created_file(dest_path)
@@ -279,20 +283,16 @@ class FileInstaller:
         self.context.log(f"🍏 Сгенерирован launchd plist: {dest_path}")
         return True
 
-    def install_launchd_plists(
-        self, pkg_name: str, service_units: Dict[str, tuple], timer_units: Dict[str, tuple], static_env_vars: Dict[str, str], context_vars: Dict[str, str]
-    ) -> List[str]:
+    def install_launchd_plists(self, pkg_name: str, service_units: Dict[str, tuple], timer_units: Dict[str, tuple], static_env_vars: Dict[str, str], context_vars: Dict[str, str]) -> List[str]:
+        from pathlib import Path
         from lib.providers.systemd_to_plist_converter import SystemdToPlistConverter
-
         installed_plists: List[str] = []
         for stem in list(dict.fromkeys(list(service_units.keys()) + list(timer_units.keys()))):
             srv_entry, tmr_entry = service_units.get(stem), timer_units.get(stem)
             unit_name, _, dest_path, mode = srv_entry or tmr_entry
-            srv_text = open(srv_entry[1], "r", encoding="utf-8").read() if (srv_entry and os.path.isfile(srv_entry[1])) else ""
-            tmr_text = open(tmr_entry[1], "r", encoding="utf-8").read() if (tmr_entry and os.path.isfile(tmr_entry[1])) else None
-            plist_xml = SystemdToPlistConverter.convert_to_xml(
-                pkg_name=pkg_name, unit_name=unit_name, service_text=srv_text, timer_text=tmr_text, env_vars=static_env_vars, context_vars=context_vars
-            )
+            srv_text = Path(srv_entry[1]).read_text(encoding="utf-8") if (srv_entry and os.path.isfile(srv_entry[1])) else ""
+            tmr_text = Path(tmr_entry[1]).read_text(encoding="utf-8") if (tmr_entry and os.path.isfile(tmr_entry[1])) else None
+            plist_xml = SystemdToPlistConverter.convert_to_xml(pkg_name=pkg_name, unit_name=unit_name, service_text=srv_text, timer_text=tmr_text, env_vars=static_env_vars, context_vars=context_vars)
             self.install_plist_content(plist_xml, dest_path, mode)
             installed_plists.append(dest_path)
         return installed_plists

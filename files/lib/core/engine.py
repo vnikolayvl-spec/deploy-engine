@@ -8,6 +8,7 @@ from lib.config import DATA_PREFIX, DEFAULT_PACKAGES_DIR, ENV_PREFIX, PACKAGES_C
 from lib.core.deploy_engine_error import DeployEngineError
 from lib.core.execution_context import ExecutionContext
 from lib.core.package_staging_helper import PackageStagingHelper
+from lib.core.package_uninstaller import PackageUninstaller
 from lib.core.upgrade_manager import UpgradeManager
 from lib.core.version_utils import check_min_engine_version
 from lib.dependencies.dependency_graph import DependencyGraph
@@ -19,6 +20,7 @@ from lib.discovery.package_registry import PackageRegistry
 from lib.discovery.target_validator import TargetValidator
 from lib.env.env_confirmation_gate import EnvConfirmationGate
 from lib.env.env_upsert_manager import EnvUpsertManager
+from lib.events.event_bus import EventBus
 from lib.installer.file_installer import FileInstaller
 from lib.installer.selective_unit_runner import SelectiveUnitRunner
 from lib.installer.transaction_manager import TransactionManager
@@ -34,16 +36,21 @@ from lib.state.state_repository import StateRepository
 
 
 class Engine:
-    """Главный фасад оркестрации Deploy Engine с поддержкой провайдеров окружения."""
+    """Главный фасад оркестрации Deploy Engine с поддержкой провайдеров окружения, venv и шины событий."""
 
     def __init__(self, context: Optional[ExecutionContext] = None, provider: Optional[BaseEnvironmentProvider] = None):
         self.context = context or ExecutionContext()
         self.provider = provider or EnvironmentProviderFactory.create(self.context)
         self.registry = PackageRegistry(cache_file=PACKAGES_CACHE_FILE)
         self.dep_graph = DependencyGraph(self.registry)
-        self.sys_manager, self.py_manager, self.node_manager = SystemPackageManager(self.context, provider=self.provider), PythonPackageManager(context=self.context), NodePackageManager(context=self.context)
+        self.sys_manager = SystemPackageManager(self.context, provider=self.provider)
+        self.py_manager = PythonPackageManager(context=self.context, provider=self.provider)
+        self.node_manager = NodePackageManager(context=self.context)
         self.path_resolver, self.txn = UnitPathResolver(provider=self.provider), TransactionManager()
-        self.file_installer, self.env_manager, self.hook_executor = FileInstaller(self.context, self.txn, provider=self.provider), EnvUpsertManager(self.context, self.txn, provider=self.provider), HookExecutor(self.context, provider=self.provider)
+        self.file_installer = FileInstaller(self.context, self.txn, provider=self.provider)
+        self.env_manager = EnvUpsertManager(self.context, self.txn, provider=self.provider)
+        self.hook_executor = HookExecutor(self.context, provider=self.provider)
+        self.event_bus = EventBus(context=self.context, provider=self.provider)
         self.state_repo = StateRepository(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver)
         self.backup_manager = BackupManager(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver, state_repo=self.state_repo)
         self.repo_manager = RepoManager(provider=self.provider)
@@ -54,8 +61,9 @@ class Engine:
         self.context.sandbox = sandbox
         if sandbox_os: self.context.sandbox_os = sandbox_os
         self.provider = EnvironmentProviderFactory.create(self.context)
-        for mgr in (self.sys_manager, self.path_resolver, self.file_installer, self.file_installer.data_installer, self.env_manager, self.hook_executor):
+        for mgr in (self.sys_manager, self.py_manager, self.path_resolver, self.file_installer, self.file_installer.data_installer, self.env_manager, self.hook_executor):
             mgr.provider = self.provider
+        self.event_bus.set_provider(self.provider)
         self.state_repo = StateRepository(context=self.context, provider=self.provider, registry=self.registry, path_resolver=self.path_resolver)
         self.backup_manager.provider, self.backup_manager.state_repo = self.provider, self.state_repo
         self.repo_manager = RepoManager(provider=self.provider)
@@ -154,8 +162,14 @@ class Engine:
                 all_sys_pkgs.extend(self.sys_manager.resolve_for_platform(self.registry.get(pkg_name).get("sys_packages", [])))
             if all_sys_pkgs: self.sys_manager.install_packages(all_sys_pkgs)
             try:
-                for pkg_name in ordered_packages: self._install_single_package(pkg_name)
+                lifecycle_events: List[tuple] = []
+                for pkg_name in ordered_packages:
+                    ev_info = self._install_single_package(pkg_name)
+                    if ev_info:
+                        lifecycle_events.append(ev_info)
                 self.txn.commit()
+                for ev_kind, c_name, ver in lifecycle_events:
+                    self.event_bus.emit_lifecycle(ev_kind, c_name, payload={"version": ver})
                 self.context.log("🎉 Все пакеты успешно установлены!")
                 return True
             except KeyboardInterrupt:
@@ -165,10 +179,11 @@ class Engine:
                 self._rollback_safely(f"💥 Сбой при установке пакетов: {err}")
                 raise DeployEngineError(f"Установка прервана: {err}")
 
-    def _install_single_package(self, pkg_name: str) -> None:
-        """Установка пакета: ENV -> файлы/скрипты/каталоги -> службы (systemd или launchd .plist) -> хуки."""
+    def _install_single_package(self, pkg_name: str) -> tuple:
+        """Установка пакета: venv -> ENV -> файлы/скрипты/каталоги -> службы -> хуки -> подписки шины."""
         pkg = self.registry.get(pkg_name)
         canonical_name, base_dir = pkg["name"], os.path.abspath(pkg.get("base_dir", "."))
+        was_installed = bool(self.state_repo.get_installed_package(canonical_name))
         paths = self.provider.get_paths()
         opt_pkg_dir = os.path.join(paths.get("opt_dir", "/opt"), f"de_{canonical_name}")
         env_pkg_dir = os.path.join(paths["env_path"], f"{ENV_PREFIX}{canonical_name}")
@@ -178,13 +193,15 @@ class Engine:
         with self.context.package_operation_log(data_pkg_dir, canonical_name, getattr(self, "_current_op", "install")) as op_log:
             if op_log and not data_dir_existed: self.txn.record_created_dir(data_pkg_dir)
             self.context.log(f"\n🚀 Развертывание пакета: {canonical_name} (версия {pkg.get('version', '1.0.0')})")
-            if pkg.get("python_packages"): self.py_manager.install(pkg["python_packages"], base_dir)
+            created_venv = self.py_manager.install(pkg.get("python_packages", []), base_dir, pkg_name=canonical_name, venv_spec=pkg.get("venv"))
+            pkg_venv_dir, pkg_python_bin, is_iso_venv = self.py_manager.resolve_package_venv(canonical_name, pkg)
+            venv_macros = {"{{VENV_PATH}}": self.py_manager.get_shared_venv_path(), "{{PKG_VENV}}": pkg_venv_dir, "{{PKG_PYTHON}}": pkg_python_bin}
             if pkg.get("node_packages"): self.node_manager.install(pkg["node_packages"], base_dir)
-            if pkg.get("pre_install"): self.hook_executor.run_hook("pre_install", pkg["pre_install"], canonical_name, base_dir)
+            if pkg.get("pre_install"): self.hook_executor.run_hook("pre_install", pkg["pre_install"], canonical_name, base_dir, extra_macros=venv_macros)
             context_vars = {
                 "{{ROOT_DIR}}": os.path.dirname(base_dir), "{{BASE_DIR}}": base_dir, "{{SYS_BIN}}": paths["sys_bin"],
                 "{{SYS_SYSTEMD}}": paths["sys_systemd"], "{{ENV_PATH}}": paths["env_path"], "{{STATE_DIR}}": paths["state_dir"],
-                "{{OPT_DIR}}": paths.get("opt_dir", "/opt"), "{{ENV_DIR}}": env_pkg_dir, "{{DATA_DIR}}": data_pkg_dir,
+                "{{OPT_DIR}}": paths.get("opt_dir", "/opt"), "{{ENV_DIR}}": env_pkg_dir, "{{DATA_DIR}}": data_pkg_dir, **venv_macros,
             }
             installed_files, static_env_vars, service_units, timer_units = [], {}, {}, {}
 
@@ -195,11 +212,13 @@ class Engine:
                 if p not in installed_files: installed_files.append(p)
                 self.deployed_files_map[p] = u_type
 
+            if is_iso_venv and created_venv: _track_path(created_venv, "dir")
             for unit_name, unit_spec in pkg.get("units", {}).items():
                 src_path, dest_path, mode, unit_type = self.path_resolver.resolve(canonical_name, unit_name, unit_spec, base_dir)
+                mode_explicit = self.path_resolver.has_explicit_mode(unit_spec)
                 if unit_type == "web": SelectiveUnitRunner.validate_web_unit(canonical_name, src_path, self.context)
                 if unit_type == "env":
-                    self.env_manager.upsert_env_file(src_path, dest_path, pkg_name=canonical_name)
+                    self.env_manager.upsert_env_file(src_path, dest_path, pkg_name=canonical_name, mode=mode, mode_explicit=mode_explicit)
                     static_env_vars.update(SystemdToPlistConverter.parse_env_file(dest_path if os.path.isfile(dest_path) else src_path))
                     _track_path(dest_path, unit_type)
                 elif self.provider.uses_launchd_plist() and unit_type in ("unit", "service", "timer"):
@@ -208,75 +227,26 @@ class Engine:
                 else:
                     symlink_target = (unit_spec.get("symlink") or unit_spec.get("src")) if unit_type == "symlink" else None
                     if symlink_target:
-                        for marker, real_val in context_vars.items():
-                            symlink_target = str(symlink_target).replace(marker, real_val)
-                    self.file_installer.install_file(src_path, dest_path, mode, unit_type, symlink_target, context_vars=context_vars)
+                        for marker, real_val in context_vars.items(): symlink_target = str(symlink_target).replace(marker, real_val)
+                    self.file_installer.install_file(src_path, dest_path, mode, unit_type, symlink_target, context_vars=context_vars, mode_explicit=mode_explicit)
                     _track_path(dest_path, unit_type)
 
             for d_path in self.file_installer.apply_declarative_dirs_and_chmod(pkg.get("dirs", []), pkg.get("chmod", []), context_vars): _track_path(d_path, "dir")
             if self.provider.uses_launchd_plist() and (service_units or timer_units):
                 for p_path in self.file_installer.install_launchd_plists(canonical_name, service_units, timer_units, static_env_vars, context_vars): _track_path(p_path, "plist")
-            if pkg.get("post_install"): self.hook_executor.run_hook("post_install", pkg["post_install"], canonical_name, base_dir)
+            if not self.context.dry_run: self.event_bus.store.register_package_events(canonical_name, pkg.get("events"), txn=self.txn)
+            if pkg.get("post_install"): self.hook_executor.run_hook("post_install", pkg["post_install"], canonical_name, base_dir, extra_macros=venv_macros)
             mf_path, unit_hashes, src_label = PackageStagingHelper.finalize_state_metadata(self, pkg, base_dir, data_pkg_dir)
             self.state_repo.mark_installed(canonical_name, pkg.get("version", "1.0.0"), installed_files, pkg.get("namespace"), desc=pkg.get("desc", ""), manifest_path=mf_path, unit_hashes=unit_hashes, source=src_label)
+        return ("pkg.upgraded" if was_installed else "pkg.installed", canonical_name, str(pkg.get("version", "1.0.0")))
 
     def install_files(self) -> None:
         pkgs_in_queue = list(dict.fromkeys([f.split(":", 1)[0] for f in self.files_to_deploy if ":" in f])) or list(self.active_packages)
         if pkgs_in_queue: self.install_packages(pkgs_in_queue)
 
-    def _stop_package_services(self, canonical_name: str, files_to_remove: List[str], base_dir: str) -> bool:
-        stop_cmds = [
-            f"launchctl unload -w {shlex.quote(f)} 2>/dev/null || true" if (self.provider.uses_launchd_plist() and f.endswith(".plist")) else f"systemctl disable --now {shlex.quote(os.path.basename(f))} 2>/dev/null || true"
-            for f in files_to_remove if (self.provider.uses_launchd_plist() and f.endswith(".plist")) or f.endswith((".service", ".timer"))
-        ]
-        if stop_cmds:
-            self.hook_executor.run_hook("stop_services", stop_cmds, canonical_name, base_dir)
-        return any(f.endswith((".service", ".timer")) for f in files_to_remove) and not self.provider.uses_launchd_plist()
-
     def uninstall_package(self, pkg_name: str) -> bool:
-        """Удаление пакета с проверкой на пустоту, авто-остановкой служб и выводом оставшихся папок."""
-        raw_target = (pkg_name or "").strip()
-        if not raw_target or "*" in raw_target or raw_target in (".", "..", "/"):
-            raise DeployEngineError("Некорректное или пустое имя пакета для удаления.")
-        pkg_info = self.registry.get(raw_target) if self.registry.has(raw_target) else None
-        canonical_name, base_dir = (pkg_info["name"].strip(), pkg_info.get("base_dir", ".")) if pkg_info else (raw_target.split("/")[-1].strip(), ".")
-        if not canonical_name or "/" in canonical_name or "*" in canonical_name or canonical_name in (".", ".."):
-            raise DeployEngineError(f"Некорректное каноническое имя пакета для удаления: '{canonical_name}'")
-
-        paths, state_entry = self.provider.get_paths(), self.state_repo.get_installed_package(canonical_name)
-        if not pkg_info and state_entry and state_entry.get("manifest_path") and self.registry.register_external_manifest(state_entry["manifest_path"], canonical_name):
-            pkg_info = self.registry.get(canonical_name); base_dir = pkg_info.get("base_dir", ".")
-        raw_files = list(state_entry.get("files", []) if state_entry else [])
-        for u_name, u_spec in (pkg_info.get("units", {}) if pkg_info else {}).items():
-            _, dest, _, _ = self.path_resolver.resolve(canonical_name, u_name, u_spec, base_dir)
-            if dest and dest not in raw_files: raw_files.append(dest)
-        files_to_remove = list(dict.fromkeys([str(f).strip() for f in raw_files if f and str(f).strip()]))
-        if not state_entry and not pkg_info and not files_to_remove:
-            self.context.log(f"\n🧹 Удаление пакета: {canonical_name}\n{self.target_validator.format_missing_warning(canonical_name)}")
-            return False
-        if pkg_info and not HookScriptAuditor.confirm_in_cli(self, [canonical_name], hook_names=("pre_uninstall", "post_uninstall")): return False
-
-        data_pkg_dir = os.path.join(paths["state_dir"], f"{DATA_PREFIX}{canonical_name}")
-        with self.context.package_operation_log("" if self.context.purge else data_pkg_dir, canonical_name, "uninstall"):
-            self.context.log(f"\n🧹 Удаление пакета: {canonical_name}")
-            has_systemd = self._stop_package_services(canonical_name, files_to_remove, base_dir)
-            if pkg_info and pkg_info.get("pre_uninstall"): self.hook_executor.run_hook("pre_uninstall", pkg_info["pre_uninstall"], canonical_name, base_dir)
-            opt_pkg_dir = os.path.join(paths.get("opt_dir", "/opt"), f"de_{canonical_name}")
-            for dest_file in reversed(files_to_remove):
-                if dest_file == opt_pkg_dir or ((paths["env_path"] in dest_file or "/etc/default/" in dest_file or paths["state_dir"] in dest_file or "/var/lib/" in dest_file) and not self.context.purge): continue
-                self.file_installer.remove_file(dest_file)
-            if os.path.isdir(opt_pkg_dir) and FileInstaller.is_safe_to_remove(opt_pkg_dir) and not os.listdir(opt_pkg_dir): self.file_installer.remove_file(opt_pkg_dir)
-            if has_systemd: self.hook_executor.run_hook("daemon_reload", ["systemctl daemon-reload 2>/dev/null || true"], canonical_name, base_dir)
-            self.env_manager.remove_env(canonical_name, purge=self.context.purge)
-            self.file_installer.data_installer.remove_data(canonical_name, purge=self.context.purge)
-            if pkg_info and pkg_info.get("post_uninstall"): self.hook_executor.run_hook("post_uninstall", pkg_info["post_uninstall"], canonical_name, base_dir)
-            self.state_repo.mark_uninstalled(canonical_name)
-            rem_dirs = [d for d in (os.path.join(paths["env_path"], f"{ENV_PREFIX}{canonical_name}"), data_pkg_dir, opt_pkg_dir) if os.path.exists(d)]
-            if rem_dirs:
-                self.context.log(f"📌 Оставшиеся системные каталоги пакета '{canonical_name}': {', '.join(rem_dirs)}")
-                self.context.log(f"👉 Для их ручного удаления выполните: sudo rm -rf {' '.join(shlex.quote(d) for d in rem_dirs)}")
-            self.context.log(f"✅ Пакет {canonical_name} успешно удален.")
-        return True
+        """Удаление пакета с авто-остановкой служб, очисткой подписок шины и isolated venv."""
+        return PackageUninstaller(self).uninstall_package(pkg_name)
 
     def reinstall_package(self, pkg_name: str) -> bool:
         if not self.target_validator.filter_existing([pkg_name], op_label="переустановки"): return False

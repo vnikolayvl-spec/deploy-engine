@@ -166,13 +166,19 @@ class EnvEditorModal(ModalScreen):
         elif btn_id == "btn_env_save_apply":
             if not self._validate_required_inputs():
                 return
+            reload_svc = EnvReloadService(self.engine)
+            env_mode, _ = reload_svc._resolve_env_mode(self.pkg_name, self.dest_path)
             saved_path, warn = self.engine.env_manager.apply_preset_to_system_env(
-                self.pkg_name, self.src_path, self.dest_path, self._collect_values()
+                self.pkg_name, self.src_path, self.dest_path, self._collect_values(), mode=env_mode
             )
             reload_msg = None
             if warn is None:
-                res = EnvReloadService(self.engine).trigger_on_env_change(self.pkg_name, dest_env_path=self.dest_path)
+                res = reload_svc.trigger_on_env_change(self.pkg_name, dest_env_path=self.dest_path)
                 reload_msg = res.get("message")
+                if hasattr(self.engine, "event_bus") and self.engine.event_bus:
+                    self.engine.event_bus.emit_lifecycle(
+                        "pkg.env_changed", self.pkg_name, payload={"package": self.pkg_name, "env_path": self.dest_path}
+                    )
             self.dismiss({
                 "preset_path": saved_path,
                 "applied_system": warn is None,

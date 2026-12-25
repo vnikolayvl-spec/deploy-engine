@@ -109,6 +109,7 @@ class SelectiveUnitRunner:
         opt_pkg_dir = os.path.join(paths.get("opt_dir", "/opt"), f"de_{canonical_name}")
         env_pkg_dir = os.path.join(paths["env_path"], f"{ENV_PREFIX}{canonical_name}")
         data_pkg_dir = os.path.join(paths["state_dir"], f"{DATA_PREFIX}{canonical_name}")
+        pkg_venv_dir, pkg_python_bin, _ = engine.py_manager.resolve_package_venv(canonical_name, pkg)
         context_vars = {
             "{{ROOT_DIR}}": os.path.dirname(base_dir),
             "{{BASE_DIR}}": base_dir,
@@ -119,6 +120,9 @@ class SelectiveUnitRunner:
             "{{OPT_DIR}}": paths.get("opt_dir", "/opt"),
             "{{ENV_DIR}}": env_pkg_dir,
             "{{DATA_DIR}}": data_pkg_dir,
+            "{{VENV_PATH}}": engine.py_manager.get_shared_venv_path(),
+            "{{PKG_VENV}}": pkg_venv_dir,
+            "{{PKG_PYTHON}}": pkg_python_bin,
         }
 
         updated_files: List[str] = []
@@ -134,10 +138,13 @@ class SelectiveUnitRunner:
                     f"\n🔧 Точечное обновление юнитов пакета {canonical_name}: {', '.join(unit_labels)}"
                 )
                 for u_name, u_spec, src_p, dest_p, mode, u_type in selected:
+                    mode_explicit = engine.path_resolver.has_explicit_mode(u_spec)
                     if u_type == "web":
                         cls.validate_web_unit(canonical_name, src_p, engine.context)
                     if u_type == "env":
-                        engine.env_manager.upsert_env_file(src_p, dest_p, pkg_name=canonical_name)
+                        engine.env_manager.upsert_env_file(
+                            src_p, dest_p, pkg_name=canonical_name, mode=mode, mode_explicit=mode_explicit
+                        )
                         static_env_vars.update(
                             SystemdToPlistConverter.parse_env_file(dest_p if os.path.isfile(dest_p) else src_p)
                         )
@@ -152,7 +159,13 @@ class SelectiveUnitRunner:
                             for marker, real_val in context_vars.items():
                                 symlink_target = str(symlink_target).replace(marker, real_val)
                         engine.file_installer.install_file(
-                            src_p, dest_p, mode, u_type, symlink_target, context_vars=context_vars
+                            src_p,
+                            dest_p,
+                            mode,
+                            u_type,
+                            symlink_target,
+                            context_vars=context_vars,
+                            mode_explicit=mode_explicit,
                         )
                         updated_files.append(dest_p)
                         if u_type in ("unit", "service", "timer"):

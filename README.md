@@ -1,8 +1,8 @@
-# 🔧 Deploy Engine (версия 4.5.0)
+# 🔧 Deploy Engine (версия 4.6.0)
 
 **Deploy Engine** — модульный, кроссплатформенный и автономный оркестратор развертывания инфраструктуры и пакетный менеджер в концепции **Infrastructure-as-Code (IaC)** на Python.
 
-Движок позволяет декларативно управлять системными службами (`systemd` в Linux и `launchd` `.plist` в macOS), веб-модулями (`type: "web"`), исполняемыми скриптами, конфигурационными файлами, директориями, правами доступа, постоянными динамическими данными (базами данных), резервными копиями, пакетными архивами (`.depkg` / `.tar.gz`), удалёнными репозиториями (HTTP и GitHub Releases) и защищенными переменными окружения с помощью JSON-манифестов (`manifest.json` и `category.json`).
+Движок позволяет декларативно управлять системными службами (`systemd` в Linux и `launchd` `.plist` в macOS), веб-модулями (`type: "web"`), исполняемыми скриптами, конфигурационными файлами, директориями, правами доступа, постоянными динамическими данными (базами данных), резервными копиями, пакетными архивами (`.depkg` / `.tar.gz`), удалёнными репозиториями (HTTP и GitHub Releases), управляемыми Python `venv`, единой шиной событий между пакетами (`event`) и защищенными переменными окружения с помощью JSON-манифестов (`manifest.json` и `category.json`).
 
 ---
 
@@ -10,8 +10,11 @@
 
 - **Единая точка входа (`files/main.py`)**:
   - Запуск без CLI-команды (или с флагом `--tui` / `-u`) открывает интерактивный графический TUI-интерфейс (с отображением версии в заголовке и сохранением раскрытых веток дерева при пересборке).
-  - Запуск с командой (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `version`, `help`) или флагами `--version` (`-V`), `--info` (`-i`) работает в CLI-режиме.
+  - Запуск с командой (`install`, `uninstall`, `reinstall`, `upgrade`, `config`, `backup`, `restore`, `list`, `info`, `completion`, `scan`, `repo`, `update`, `event`, `version`, `help`) или флагами `--version` (`-V`), `--info` (`-i`) работает в CLI-режиме.
   - Детерминированный порядок установки: жесткие `requires` (с валидацией SemVer-ограничений `>=`, `<=`, `~=`, `==`, `!=`), затем мягкие `"after"` среди пакетов плана, затем исходный порядок аргументов CLI.
+  - **Строгое соблюдение `mode`/`chmod`**: явно указанный `mode` в `manifest.json` применяется единообразно для всех типов юнитов (`env`, `file`, `web`, `script`, `data`), согласованно выставляет права на родительский каталог (`0700`/`0750`/`0755`), сохраняется при `config --apply` / в TUI и обновляет права существующих `data`-путей без перезаписи данных.
+  - **Управляемый Python `venv`**: единый общий venv в `{{OPT_DIR}}/de_deploy-engine/venv` (вне `files/`, не затирается при обновлении движка) с опциональным изолированным окружением пакета `"venv": "isolated"` (`{{OPT_DIR}}/de_<pkg>/venv`, удаляется при `uninstall`), автоматическим созданием через `python3 -m venv`, установкой `python_packages` через `<venv>/bin/python -m pip` (без PEP 668) и макросами `{{VENV_PATH}}`, `{{PKG_VENV}}`, `{{PKG_PYTHON}}`.
+  - **Единая шина событий (`deploy-engine event ...`)**: центральный реестр подписок `{{DATA_DIR}}/events/subscriptions.json` (переживает обновления движка), декларативные подписки `events.subscriptions` в `manifest.json` с транзакционной регистрацией и LIFO-откатом, встроенные события жизненного цикла (`pkg.installed`, `pkg.upgraded`, `pkg.uninstalled`, `pkg.env_changed` и адресные `:<pkg>`), поддержка точного совпадения и wildcard (`vpn.*`, `pkg.*`), динамический CLI (`emit|list|subscribe|unsubscribe|enable|disable|sync`), защита от `rm` и рекурсии (`DE_EVENT_DEPTH <= 3`).
   - Поддержка версионирования SemVer для пакетов и движка (`min_engine_version`, `version_history` и `unit_hashes` в `state.json`, команда `upgrade [pkg|all]` с автобэкапом).
   - Точечное обновление отдельных юнитов (`deploy-engine reinstall <pkg>:<unit>`, `--only`, `--unit-type`, пропуск `post_install` по умолчанию до передачи `--with-hooks`) и нативный тип юнита `"type": "web"` (`{{OPT_DIR}}/de_<pkg>/web`).
   - **Двухконтурная защита `rm` в скриптах хуков**: статический аудит скриптов из `pre/post_install` и `pre/post_uninstall` с подтверждением в интерактивном CLI/TUI (`HookScriptAuditor`, `HookAuditModal`) и runtime PATH-обёртка `RmGuardRunner` (логирует все реальные вызовы `rm` и безусловно блокирует удаление системных путей и путей глубиной `< 2` с LIFO-откатом; в неинтерактивном режиме выполнение идёт под защитой обёртки).
@@ -97,6 +100,7 @@
 | `scan` | Принудительное пересканирование директорий пакетов и обновление `packages.json` |
 | `repo <add\|list\|remove\|build>` | Управление подключёнными репозиториями (`repos.json`) и генерация статического `index.json` |
 | `update` | Обновление кэшированных индексов `index.json` всех включённых репозиториев (с поддержкой `ETag`) |
+| `event <emit\|list\|subscribe\|unsubscribe\|enable\|disable\|sync>` | Управление единой шиной событий и ручными/манифестными подписками |
 | `version` | Вывод текущей версии Deploy Engine |
 | `help` | Вывод справки по командам и ключам запуска |
 
@@ -113,9 +117,16 @@
 | `--apply` | — | Применить `.env` в систему и выполнить политику `on_env_change` без переустановки пакета (для `config`) |
 | `--no-apply` | — | Отключить предложение применить изменения и перезапустить службу после закрытия редактора (`config`) |
 | `--tag` | `<ТЕГ>` | Тег GitHub Release (по умолчанию `repo`, поддерживает специальное значение `latest` для последнего стабильного релиза `/releases/latest`; используется в `repo add` и `repo build`) |
-| `--priority` | `<ЧИСЛО>` | Приоритет источника репозитория при равенстве SemVer-версий (по умолчанию `100`, для `repo add`) |
+| `--priority` | `<ЧИСЛО>` | Приоритет (для `repo add` — по умолчанию `100`, выше приоритет при равенстве SemVer; для `event subscribe` — порядок запуска, по умолчанию `50`, меньше = раньше) |
 | `--token-env` | `<VAR>` | Имя переменной окружения с токеном доступа (для приватных GitHub/HTTP репозиториев; для GitHub при пустой ENV автоматически используется `git credential fill`, сам токен в `repos.json` не сохраняется) |
 | `--base-url` | `<URL>` | Базовый URL для генерации ссылок в `index.json` (для `repo build`) |
+| `--data` | `<JSON>` | JSON-полезная нагрузка события (для `event emit`, передаётся подписчикам в `DE_EVENT_DATA`) |
+| `--source` | `<ПАКЕТ>` | Имя пакета-источника события (для `event emit`, передаётся в `DE_EVENT_SOURCE`) |
+| `--strict` | — | Возвращать ненулевой код возврата при ошибке любого подписчика (для `event emit`) |
+| `--cmd` | `<КОМАНДА>` | Команда обработчика события без `rm` (для `event subscribe`) |
+| `--id` | `<ID>` | Пользовательский идентификатор подписки (для `event subscribe`) |
+| `--package` | `<ПАКЕТ>` | Имя владельца подписки (для `event subscribe`, по умолчанию `manual`) |
+| `--timeout` | `<СЕК>` | Таймаут выполнения обработчика события в секундах (по умолчанию `120`) |
 | `--only` | `<ЮНИТЫ>` | Точечное обновление перечисленных через запятую юнитов (`--only web,files`) |
 | `--unit-type` | `<ТИП>` | Точечное обновление юнитов указанного типа (`web`, `file`, `script`, `unit`, `env`, `data`, `symlink`) |
 | `--with-hooks` | — | Выполнять `post_install` хуки также при точечном обновлении отдельных юнитов |
@@ -159,12 +170,13 @@
 | `DE_ENV_PATH` | `#AUTO#` (`/etc/default` / `~/.config/deploy-engine/default`) | Базовый каталог для хранения `.env` пакетов (`de_<pkg>/`) |
 | `DE_STATE_DIR` | `#AUTO#` (`/var/lib` / `~/.local/state/deploy-engine`) | Базовый каталог для постоянных данных пакетов (`de_<pkg>/`) |
 | `DE_OPT_DIR` | `#AUTO#` (`/opt` / `~/.local/opt`) | Базовый каталог для рабочих файлов пакетов (`de_<pkg>/`) |
-| `DE_VENV_PATH` | `#AUTO#` (`/opt/de_deploy-engine/files/.venv` или `./.venv`) | Путь к виртуальному окружению Python для TUI (`Textual`) |
+| `DE_VENV_PATH` | `#AUTO#` (`{{OPT_DIR}}/de_deploy-engine/venv`) | Путь к общему виртуальному окружению Python для TUI (`Textual`) и `python_packages` |
 | `DE_REPOS_FILE` | `/var/lib/de_deploy-engine/repos.json` | Путь к файлу конфигурации подключённых репозиториев |
 | `DE_REPOS_CACHE_DIR` | `/var/cache/de_deploy-engine/repos` | Каталог кэширования `index.json`, `ETag` и скачанных `.depkg` |
 | `DE_GITHUB_API_BASE` | `https://api.github.com` | Переопределение базового URL GitHub Releases API (для GitHub Enterprise / тестов) |
 | `DE_GITHUB_WEB_BASE` | `https://github.com` | Переопределение базового URL прямых загрузок GitHub Releases |
 | `DE_DISABLE_GIT_CREDENTIAL` | `""` (`1` / `true`) | Отключить автоматическое получение GitHub-токена через `git credential fill` (использовать только явный `ENV[token_env]`) |
+| `DE_EVENT_DEPTH` | `0` *(служебная)* | Текущая глубина каскадного вызова шины событий (защита от циклов, максимум `3`) |
 
 ---
 
@@ -200,6 +212,13 @@ sudo deploy-engine upgrade deploy-engine
 python3 deploy-engine/files/main.py backup all -c "Перед обновлением"
 python3 deploy-engine/files/main.py backup --list
 sudo python3 deploy-engine/files/main.py restore my-service 1
+
+# Единая шина событий (подписки и публикация)
+deploy-engine event list
+deploy-engine event subscribe 'vpn.*' --id audit-vpn --cmd 'logger -t de-event "$DE_EVENT_NAME"' --priority 90
+deploy-engine event emit vpn.peer_added --source setup-awg --data '{"peer":"client1"}'
+deploy-engine event disable audit-vpn
+deploy-engine event sync
 
 # Удаленное управление по SSH (CLI и Remote TUI)
 python3 deploy-engine/files/main.py list --remote admin@10.0.0.5

@@ -27,12 +27,19 @@ class DataUnitInstaller:
         state_dir = self.provider.get_paths()["state_dir"] if self.provider else STATE_DIR
         return os.path.join(state_dir, f"{DATA_PREFIX}{pkg_name}")
 
-    def install_data_unit(self, src_path: str, dest_path: str, mode: int = 0o600) -> bool:
+    def install_data_unit(
+        self,
+        src_path: str,
+        dest_path: str,
+        mode: int = 0o600,
+        mode_explicit: bool = False,
+    ) -> bool:
         """
         Устанавливает юнит типа data.
-        Если целевой файл уже существует, сохраняет его без перезаписи.
+        Если целевой файл уже существует, сохраняет содержимое без перезаписи (при явном mode обновляет права).
         """
         dest_dir = os.path.dirname(dest_path)
+        parent_dir_mode = 0o700 | (0o050 if (mode & 0o040) else 0) | (0o005 if (mode & 0o004) else 0)
 
         if self.context.dry_run:
             if os.path.exists(dest_path):
@@ -41,24 +48,37 @@ class DataUnitInstaller:
                 self.context.log(f"🔎 [DRY-RUN] Создание файла данных {dest_path} из {src_path} (mode {oct(mode)})")
             return True
 
-        # Создаем каталог данных с ограниченными правами доступа (0o700)
         if not os.path.exists(dest_dir):
-            os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+            os.makedirs(dest_dir, mode=parent_dir_mode, exist_ok=True)
+            os.chmod(dest_dir, parent_dir_mode)
             self.transaction_manager.record_created_dir(dest_dir)
+        elif mode_explicit and parent_dir_mode != 0o700:
+            try:
+                os.chmod(dest_dir, (os.stat(dest_dir).st_mode & 0o7777) | parent_dir_mode)
+            except OSError:
+                pass
 
         # Критическое правило: не перезаписывать существующие пользовательские данные/БД
         if os.path.exists(dest_path):
+            if mode_explicit:
+                target_mode = (mode | ((mode & 0o444) >> 2)) if os.path.isdir(dest_path) else mode
+                try:
+                    os.chmod(dest_path, target_mode)
+                except OSError:
+                    pass
             self.context.log(f"💾 Данные уже существуют: {dest_path} сохранен без изменений.")
             return True
 
         if os.path.exists(src_path):
             if os.path.isdir(src_path):
                 shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
+                target_mode = mode | ((mode & 0o444) >> 2)
             else:
                 shutil.copy2(src_path, dest_path)
-            os.chmod(dest_path, mode)
+                target_mode = mode
+            os.chmod(dest_path, target_mode)
             self.transaction_manager.record_created_file(dest_path)
-            self.context.log(f"💾 Инициализирован файл данных: {dest_path} (mode {oct(mode)})")
+            self.context.log(f"💾 Инициализирован файл данных: {dest_path} (mode {oct(target_mode)})")
             return True
         else:
             # Если исходный файл не предоставлен, создаем пустой файл данных
@@ -66,7 +86,7 @@ class DataUnitInstaller:
                 pass
             os.chmod(dest_path, mode)
             self.transaction_manager.record_created_file(dest_path)
-            self.context.log(f"💾 Создан пустой файл данных: {dest_path}")
+            self.context.log(f"💾 Создан пустой файл данных: {dest_path} (mode {oct(mode)})")
             return True
 
     def remove_data(self, pkg_name: str, purge: bool = False) -> None:

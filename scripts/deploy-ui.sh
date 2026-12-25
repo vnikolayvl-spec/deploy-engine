@@ -29,10 +29,26 @@ if [ -e "${FILES_DIR}/main.py" ] && [ ! -r "${FILES_DIR}/main.py" ]; then
     exit 1
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo -e "${RED}❌ Ошибка: python3 не найден в системе. Установите python3.${NC}" >&2
-    exit 1
+PYTHON_BIN=""
+for VENV_CAND in "${DE_VENV_PATH:-}" "${FILES_DIR}/../venv" "${FILES_DIR}/../.venv"; do
+    if [ -n "$VENV_CAND" ] && [ "$VENV_CAND" != "#AUTO#" ]; then
+        if [ -x "${VENV_CAND}/bin/python3" ]; then
+            PYTHON_BIN="${VENV_CAND}/bin/python3"
+            break
+        elif [ -x "${VENV_CAND}/bin/python" ]; then
+            PYTHON_BIN="${VENV_CAND}/bin/python"
+            break
+        fi
+    fi
+done
+
+if [ -z "$PYTHON_BIN" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo -e "${RED}❌ Ошибка: python3 не найден в системе. Установите python3.${NC}" >&2
+        exit 1
+    fi
+    PYTHON_BIN="python3"
 fi
 
 export DE_CONFIG_PATH="${DE_CONFIG_PATH:-$ENV_FILE}"
-exec python3 "${FILES_DIR}/main.py" --tui "$@"
+exec "$PYTHON_BIN" "${FILES_DIR}/main.py" --tui "$@"

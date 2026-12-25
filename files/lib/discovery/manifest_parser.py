@@ -138,6 +138,12 @@ class ManifestParser:
         else:
             after_list = []
 
+        raw_events = data.get("events") if isinstance(data.get("events"), dict) else {}
+        emits_raw = raw_events.get("emits", [])
+        emits_list = [str(e).strip() for e in (emits_raw if isinstance(emits_raw, list) else [emits_raw]) if str(e or "").strip()]
+        subs_raw = raw_events.get("subscriptions") if isinstance(raw_events.get("subscriptions"), list) else raw_events.get("hooks", [])
+        subs_list = [dict(item) for item in (subs_raw if isinstance(subs_raw, list) else []) if isinstance(item, dict)]
+
         normalized: Dict[str, Any] = {
             "type": "package",
             "is_category": False,
@@ -155,6 +161,7 @@ class ManifestParser:
             "after": after_list,
             "sys_packages": sys_packages,
             "python_packages": list(data.get("python_packages", [])),
+            "venv": data.get("venv"),
             "node_packages": list(data.get("node_packages", [])),
             "dirs": list(data.get("dirs", [])) if isinstance(data.get("dirs"), list) else [],
             "chmod": list(data.get("chmod", [])) if isinstance(data.get("chmod"), list) else [],
@@ -164,6 +171,7 @@ class ManifestParser:
             "pre_uninstall": data.get("pre_uninstall"),
             "post_uninstall": data.get("post_uninstall"),
             "on_env_change": data.get("on_env_change"),
+            "events": {"emits": emits_list, "subscriptions": subs_list},
             "unit_effects": dict(data.get("unit_effects", {})) if isinstance(data.get("unit_effects"), dict) else {},
             "build": dict(data.get("build", {})) if isinstance(data.get("build"), dict) else {},
             "base_dir": base_dir,

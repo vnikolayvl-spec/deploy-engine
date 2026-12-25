@@ -204,7 +204,7 @@ class TestDeployEngineV3Units(unittest.TestCase):
             text=True,
             check=True,
         )
-        expected_ver = Path(pkgs_root, "core", "de-lib", "VERSION.txt").read_text(encoding="utf-8").strip()
+        expected_ver = Path(pkgs_root, "lib", "de-lib", "VERSION.txt").read_text(encoding="utf-8").strip()
         self.assertEqual(res.stdout.strip(), expected_ver)
 
 

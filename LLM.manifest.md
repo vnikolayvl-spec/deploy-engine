@@ -38,16 +38,30 @@
     "pacman": ["iproute2"]
   },
   "python_packages": ["requests>=2.31.0"],
+  "venv": "shared | isolated (optional, default: \"shared\")",
   "node_packages": [],
   "units": {
     "<unit_key>": {
-      "type": "script | env | unit | service | timer | file | data | symlink",
+      "type": "script | env | unit | service | timer | file | web | data | symlink",
       "src": "string (optional — относительный путь внутри папки пакета)",
       "dest": "string (optional, alias: \"target\" — абсолютный путь в ОС или путь с макросами)",
-      "mode": "string (optional, alias: \"chmod\", например \"0755\", \"0644\", \"0600\")",
+      "mode": "string (optional, alias: \"chmod\", например \"0755\", \"0644\", \"0640\", \"0600\" — при явном указании уважается для всех типов юнитов)",
       "symlink": "string (required ТОЛЬКО если type == \"symlink\" — куда указывает ссылка)",
       "desc": "string (optional — краткое описание конкретного юнита для TUI и CLI info)"
     }
+  },
+  "events": {
+    "emits": ["domain.event_name"],
+    "subscriptions": [
+      {
+        "id": "unique-sub-id",
+        "event": "pkg.installed:other-pkg | domain.*",
+        "command": "{{SYS_BIN}}/my-pkg --sync-hook",
+        "priority": 50,
+        "timeout": 120,
+        "enabled": true
+      }
+    ]
   },
   "pre_install": ["string command"],
   "post_install": ["string command"],
@@ -121,9 +135,13 @@
 - `{{SYS_BIN}}` — `/usr/local/bin` (Linux) или `/opt/homebrew/bin` (macOS)
 - `{{SYS_SYSTEMD}}` — `/etc/systemd/system` (Linux) или `/Library/LaunchDaemons` (macOS)
 - `{{BASE_DIR}}` — `/opt/de_<name>`
+- `{{OPT_DIR}}` — `/opt` (или `~/.local/opt`)
 - `{{ENV_DIR}}` — `/etc/default/de_<name>`
 - `{{ENV_FILE}}` — `/etc/default/de_<name>/<name>.env`
 - `{{DATA_DIR}}` — `/var/lib/de_<name>`
+- `{{VENV_PATH}}` — общий Python `venv` движка (`{{OPT_DIR}}/de_deploy-engine/venv`)
+- `{{PKG_VENV}}` — `venv` пакета (общий или `{{OPT_DIR}}/de_<name>/venv` при `"venv": "isolated"`)
+- `{{PKG_PYTHON}}` — `{{PKG_VENV}}/bin/python`
 - `{{ROOT_DIR}}` — `/` (или корень песочницы)
 
 ---

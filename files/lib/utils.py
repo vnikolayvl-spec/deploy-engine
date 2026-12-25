@@ -12,63 +12,78 @@ def check_root():
         sys.exit(1)
 
 def bootstrap_gui():
-    """Проверяет окружение, создает venv, ставит Textual и перезапускает скрипт"""
+    """Проверяет окружение, использует общий venv Deploy Engine, ставит Textual при отсутствии и запускает TUI."""
     if "--sandbox" not in sys.argv and "--dry-run" not in sys.argv and "-n" not in sys.argv and "--remote" not in sys.argv and "-r" not in sys.argv:
         check_root()
-    
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    engine_root = os.path.dirname(script_dir)
-    parent_venv = os.path.join(os.path.dirname(engine_root), ".venv")
-    venv_path = parent_venv if os.path.exists(os.path.join(parent_venv, "bin", "python")) else os.path.join(engine_root, ".venv")
-    
-    in_venv = os.path.abspath(sys.prefix) == os.path.abspath(venv_path)
-    if not in_venv:
+
+    venv_path = os.path.abspath(config.VENV_PATH)
+    venv_py3 = os.path.join(venv_path, "bin", "python3")
+    venv_py = venv_py3 if os.path.exists(venv_py3) else os.path.join(venv_path, "bin", "python")
+
+    in_venv = os.path.abspath(sys.prefix) == venv_path
+    if in_venv:
         try:
-            print("🔄 Проверка графического окружения...")
-            venv_python = os.path.join(venv_path, "bin", "python")
+            import textual  # noqa: F401
+            return
+        except ImportError:
+            pass
 
-            # Проверка работоспособности существующего venv и pip
-            venv_valid = False
-            if os.path.exists(venv_python):
-                test_pip = subprocess.run([venv_python, "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if test_pip.returncode == 0:
-                    venv_valid = True
+    try:
+        # Если venv уже готов и textual в нём есть — сразу переключаемся без pip install
+        if not in_venv and os.path.exists(venv_py):
+            has_textual = subprocess.run(
+                [venv_py, "-c", "import textual"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if has_textual.returncode == 0:
+                os.execv(venv_py, [venv_py] + sys.argv)
 
-            if not venv_valid:
+        print(f"🔄 Проверка графического окружения ({venv_path})...")
+        venv_valid = False
+        if os.path.exists(venv_py):
+            test_pip = subprocess.run([venv_py, "-m", "pip", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            venv_valid = test_pip.returncode == 0
+
+        if not venv_valid:
+            if os.path.exists(venv_path):
+                shutil.rmtree(venv_path, ignore_errors=True)
+            parent_dir = os.path.dirname(venv_path)
+            if parent_dir:
+                os.makedirs(parent_dir, mode=0o755, exist_ok=True)
+            print(f"📦 Создание виртуального окружения ({venv_path})...")
+            created = False
+            try:
+                subprocess.run([sys.executable, "-m", "venv", venv_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                created = True
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                pass
+
+            venv_py = os.path.join(venv_path, "bin", "python3") if os.path.exists(os.path.join(venv_path, "bin", "python3")) else os.path.join(venv_path, "bin", "python")
+            if not created or not os.path.exists(venv_py):
+                if shutil.which("apt-get"):
+                    print("📦 Установка системных пакетов python3-venv и python3-pip...")
+                    os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+                    subprocess.run(["apt-get", "update", "-y"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.run(["apt-get", "install", "-y", "python3-venv", "python3-pip", "python3-full"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif shutil.which("yum"):
+                    subprocess.run(["yum", "install", "-y", "python3-pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 if os.path.exists(venv_path):
                     shutil.rmtree(venv_path, ignore_errors=True)
+                subprocess.run([sys.executable, "-m", "venv", venv_path], check=True)
+                venv_py = os.path.join(venv_path, "bin", "python3") if os.path.exists(os.path.join(venv_path, "bin", "python3")) else os.path.join(venv_path, "bin", "python")
 
-                print("📦 Создание виртуального окружения (.venv)...")
-                created = False
-                try:
-                    subprocess.run([sys.executable, "-m", "venv", venv_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    created = True
-                except (subprocess.CalledProcessError, FileNotFoundError):
-                    pass
+        print("📥 Доставка графической библиотеки Textual...")
+        subprocess.run([venv_py, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([venv_py, "-m", "pip", "install", "--no-cache-dir", "textual-dev", "textual"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-                # Если ensurepip/venv отсутствует в системе (Debian/Ubuntu без python3-venv)
-                if not created or not os.path.exists(venv_python):
-                    if shutil.which("apt-get"):
-                        print("📦 Установка системных пакетов python3-venv и python3-pip...")
-                        os.environ["DEBIAN_FRONTEND"] = "noninteractive"
-                        subprocess.run(["apt-get", "update", "-y"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        subprocess.run(["apt-get", "install", "-y", "python3-venv", "python3-pip", "python3-full"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    elif shutil.which("yum"):
-                        subprocess.run(["yum", "install", "-y", "python3-pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-                    if os.path.exists(venv_path):
-                        shutil.rmtree(venv_path, ignore_errors=True)
-                    subprocess.run([sys.executable, "-m", "venv", venv_path], check=True)
-
-            print("📥 Доставка графической библиотеки Textual...")
-            subprocess.run([venv_python, "-m", "pip", "install", "--no-cache-dir", "--upgrade", "pip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run([venv_python, "-m", "pip", "install", "--no-cache-dir", "textual-dev", "textual"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
+        if not in_venv:
             print("🚀 Запуск графического интерфейса...")
-            os.execv(venv_python, [venv_python] + sys.argv)
-        except KeyboardInterrupt:
-            print("\n❗ Инициализация графического окружения прервана пользователем (Ctrl+C).", file=sys.stderr)
-            sys.exit(130)
+            os.execv(venv_py, [venv_py] + sys.argv)
+    except KeyboardInterrupt:
+        print("\n❗ Инициализация графического окружения прервана пользователем (Ctrl+C).", file=sys.stderr)
+        sys.exit(130)
 
 
 RU_TO_EN_KEYMAP = str.maketrans(

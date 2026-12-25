@@ -39,6 +39,28 @@ class UnitPathResolver:
             "opt_dir": "/opt",
         }
 
+    @staticmethod
+    def has_explicit_mode(unit_spec: Optional[Dict[str, Any]]) -> bool:
+        """Возвращает True, если в спецификации юнита явно задано поле mode или chmod."""
+        if not isinstance(unit_spec, dict):
+            return False
+        return unit_spec.get("mode") is not None or unit_spec.get("chmod") is not None
+
+    @staticmethod
+    def compute_parent_dir_mode(file_mode: int) -> int:
+        """Вычисляет минимально необходимые права родительского каталога по битам чтения файла (0700/0750/0755)."""
+        dir_mode = 0o700
+        if file_mode & 0o040:
+            dir_mode |= 0o050
+        if file_mode & 0o004:
+            dir_mode |= 0o005
+        return dir_mode
+
+    @staticmethod
+    def ensure_dir_exec_bits(mode: int) -> int:
+        """Добавляет execute-бит (+x) директории только для тех классов (u/g/o), у которых есть read-бит (+r)."""
+        return mode | ((mode & 0o444) >> 2)
+
     def resolve(
         self,
         pkg_name: str,

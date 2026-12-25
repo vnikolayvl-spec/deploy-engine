@@ -192,8 +192,24 @@ class EnvReloadService:
         self.engine.context.log(msg)
         return {"ok": True, "action": "restart", "units": target_units, "message": msg}
 
+    def _resolve_env_mode(self, canonical_name: str, dest_path: str) -> tuple[int, bool]:
+        """Возвращает (mode, mode_explicit) для .env файла из манифеста или текущих прав на диске."""
+        if self.engine.registry.has(canonical_name):
+            pkg = self.engine.registry.get(canonical_name)
+            base_dir = pkg.get("base_dir", ".")
+            for u_name, u_spec in (pkg.get("units") or {}).items():
+                if (u_spec or {}).get("type") == "env" or u_name.endswith(".env") or u_name == "deploy.env":
+                    _, _, mode, _ = self.engine.path_resolver.resolve(canonical_name, u_name, u_spec, base_dir)
+                    return mode, self.engine.path_resolver.has_explicit_mode(u_spec)
+        if os.path.isfile(dest_path):
+            try:
+                return os.stat(dest_path).st_mode & 0o7777, False
+            except OSError:
+                pass
+        return 0o600, False
+
     def apply_env_and_reload(self, pkg_query: str, from_preset: bool = False) -> Dict[str, Any]:
-        """Применяет локальный пресет (при наличии) в системный .env и запускает on_env_change."""
+        """Применяет локальный пресет (при наличии) в системный .env, запускает on_env_change и событие pkg.env_changed."""
         from lib.env.env_config_editor import EnvConfigEditor
 
         editor = EnvConfigEditor(self.engine)
@@ -215,14 +231,17 @@ class EnvReloadService:
                 return {"ok": False, "action": "none", "units": [], "message": warn}
             if not self.engine.context.dry_run:
                 try:
-                    os.makedirs(os.path.dirname(dest_path), mode=0o700, exist_ok=True)
+                    env_mode, mode_explicit = self._resolve_env_mode(canonical_name, dest_path)
+                    self.engine.env_manager._ensure_env_dir(
+                        os.path.dirname(dest_path), env_mode, mode_explicit=mode_explicit
+                    )
                     if os.path.isfile(dest_path):
                         shutil.copy2(dest_path, f"{dest_path}.de_bak")
                     with open(preset_path, "r", encoding="utf-8") as sf:
                         preset_text = sf.read()
                     sys_text, _ = EnvGenerator.materialize_env_text(preset_text, for_system=True)
-                    self.engine.env_manager._atomic_write_0600(dest_path, sys_text)
-                    self.engine.context.log(f"✅ Пресет применён в системный .env: {dest_path}")
+                    self.engine.env_manager._atomic_write(dest_path, sys_text, mode=env_mode)
+                    self.engine.context.log(f"✅ Пресет применён в системный .env: {dest_path} (mode {oct(env_mode)})")
                 except PermissionError:
                     warn = (
                         f"❗ Нет прав на запись системного файла '{dest_path}'. "
@@ -233,4 +252,9 @@ class EnvReloadService:
             else:
                 self.engine.context.log(f"🔎 [DRY-RUN] Применение пресета {preset_path} -> {dest_path}")
 
-        return self.trigger_on_env_change(canonical_name, dest_env_path=dest_path)
+        res = self.trigger_on_env_change(canonical_name, dest_env_path=dest_path)
+        if res.get("ok") and hasattr(self.engine, "event_bus") and self.engine.event_bus:
+            self.engine.event_bus.emit_lifecycle(
+                "pkg.env_changed", canonical_name, payload={"package": canonical_name, "env_path": dest_path}
+            )
+        return res

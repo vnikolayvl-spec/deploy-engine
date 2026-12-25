@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-main.py: Единая точка входа Deploy Engine v4.5.0 (CLI + TUI).
-- При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, help) работает как CLI.
+main.py: Единая точка входа Deploy Engine v4.6.0 (CLI + TUI).
+- При запуске с CLI-командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, event, help) работает как CLI.
 - При запуске без CLI-команды или с флагом --tui (-u) открывает интерактивный TUI-интерфейс.
 - Обеспечивает сквозной перехват KeyboardInterrupt (Ctrl+C) с кодом выхода 130 без стектрейса.
 """
@@ -23,7 +23,7 @@ from lib.utils import bootstrap_gui
 VALID_ACTIONS = {
     "install", "uninstall", "reinstall", "upgrade",
     "backup", "restore", "list", "info", "config",
-    "completion", "scan", "repo", "update", "tui", "version", "help",
+    "completion", "scan", "repo", "update", "event", "tui", "version", "help",
 }
 
 
@@ -34,11 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             f"Deploy Engine v{get_engine_version()}: Модульный кроссплатформенный оркестратор и пакетный менеджер.\n"
             "• Запуск без команды (или с флагом --tui) открывает интерактивный TUI-интерфейс.\n"
-            "• Запуск с командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update) работает в CLI-режиме."
+            "• Запуск с командой (install, uninstall, reinstall, upgrade, backup, restore, list, info, config, scan, repo, update, event) работает в CLI-режиме."
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    parser.add_argument("pos_args", nargs="*", help="Команда (install|uninstall|reinstall|upgrade|backup|restore|list|info|config|scan|repo|update|tui) и цели")
+    parser.add_argument("pos_args", nargs="*", help="Команда (install|uninstall|reinstall|upgrade|backup|restore|list|info|config|scan|repo|update|event|tui) и цели")
     parser.add_argument("--version", "-V", dest="show_version", action="store_true", help="Показать версию Deploy Engine и выйти")
     parser.add_argument("--tui", "-u", dest="force_tui", action="store_true", help="Принудительно открыть интерактивный TUI-интерфейс")
     parser.add_argument("--info", "-i", dest="info_flag", nargs="?", const="__FLAG_ONLY__", default=None, help="Показать описание пакета, статус и пути установки")
@@ -48,9 +48,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", dest="apply_env", action="store_true", help="Применить .env к системе и выполнить политику on_env_change (для config)")
     parser.add_argument("--no-apply", dest="no_apply_env", action="store_true", help="Не предлагать применять .env и перезапускать службу после закрытия редактора")
     parser.add_argument("--tag", dest="repo_tag", default="repo", help="Тег GitHub Release (для repo add / repo build, по умолчанию repo)")
-    parser.add_argument("--priority", dest="repo_priority", type=int, default=100, help="Приоритет источника репозитория (для repo add, по умолчанию 100)")
+    parser.add_argument("--priority", dest="repo_priority", type=int, default=None, help="Приоритет (для repo add — по умолчанию 100; для event subscribe — по умолчанию 50)")
     parser.add_argument("--token-env", dest="token_env", default=None, help="Имя переменной окружения с токеном доступа (для приватных репозиториев)")
     parser.add_argument("--base-url", dest="base_url", default=None, help="Базовый URL для ссылок в index.json (для repo build)")
+    parser.add_argument("--data", dest="event_data", default=None, help="JSON-полезная нагрузка события (для event emit)")
+    parser.add_argument("--source", dest="event_source", default=None, help="Имя пакета-источника события (для event emit)")
+    parser.add_argument("--strict", dest="event_strict", action="store_true", help="Возвращать ненулевой код при ошибке любого подписчика (для event emit)")
+    parser.add_argument("--cmd", dest="event_cmd", default=None, help="Команда обработчика события (для event subscribe)")
+    parser.add_argument("--id", dest="event_id", default=None, help="Идентификатор подписки (для event subscribe)")
+    parser.add_argument("--package", dest="event_pkg", default="manual", help="Имя пакета-владельца подписки (для event subscribe, по умолчанию manual)")
+    parser.add_argument("--timeout", dest="event_timeout", type=int, default=120, help="Таймаут выполнения обработчика события в секундах (по умолчанию 120)")
     parser.add_argument("--only", dest="only_units", default=None, help="Точечное обновление выбранных юнитов через запятую (например: --only web,files)")
     parser.add_argument("--unit-type", dest="unit_type", default=None, help="Точечное обновление юнитов указанного типа (web, file, script, unit, env, data, symlink)")
     parser.add_argument("--with-hooks", dest="with_hooks", action="store_true", help="Выполнить post_install хуки даже при точечном обновлении отдельных юнитов")
@@ -114,7 +121,7 @@ def resolve_mode_and_targets(args: argparse.Namespace) -> Tuple[str, List[str]]:
                 remaining = remaining[1:]
         return "tui", ([] if action == "tui" else remaining)
 
-    if remaining and not args.manifest and not args.packages_dir and action not in ("repo", "update"):
+    if remaining and not args.manifest and not args.packages_dir and action not in ("repo", "update", "event"):
         first = remaining[0]
         if (first.endswith(".json") or ArchivePackageLoader.is_archive_filename(first)) and os.path.isfile(first):
             args.manifest = first

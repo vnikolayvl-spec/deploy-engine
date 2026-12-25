@@ -63,42 +63,62 @@ class EnvUpsertManager:
         return False
 
     @staticmethod
-    def _atomic_write_0600(path: str, content: str) -> None:
+    def compute_env_dir_mode(file_mode: int) -> int:
+        """Права каталога ENV по битам чтения файла (0700 / 0750 / 0755)."""
+        return 0o700 | (0o050 if (file_mode & 0o040) else 0) | (0o005 if (file_mode & 0o004) else 0)
+
+    @staticmethod
+    def _atomic_write(path: str, content: str, mode: int = 0o600) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(content)
-        os.chmod(tmp_path, 0o600)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
-        os.chmod(path, 0o600)
+        os.chmod(path, mode)
+
+    @classmethod
+    def _atomic_write_0600(cls, path: str, content: str) -> None:
+        cls._atomic_write(path, content, mode=0o600)
+
+    def _ensure_env_dir(self, dest_dir: str, file_mode: int, mode_explicit: bool = False, record_txn: bool = False) -> None:
+        dir_mode = self.compute_env_dir_mode(file_mode)
+        if not dest_dir:
+            return
+        if not os.path.exists(dest_dir):
+            os.makedirs(dest_dir, mode=dir_mode, exist_ok=True)
+            os.chmod(dest_dir, dir_mode)
+            if record_txn:
+                self.transaction_manager.record_created_dir(dest_dir)
+        elif mode_explicit and dir_mode != 0o700:
+            try:
+                os.chmod(dest_dir, (os.stat(dest_dir).st_mode & 0o7777) | dir_mode)
+            except OSError:
+                pass
 
     def save_local_preset(self, pkg_name: str, template_path: str, values: Dict[str, str]) -> str:
-        """
-        Сохраняет отредактированные переменные в <LOCAL_ENV_DIR>/<pkg>.env,
-        сохраняя комментарии и разворачивая стандартные #GEN:...# (оставляя #SKIP# и #GEN:pkg:...#).
-        """
+        """Сохраняет отредактированные переменные в <LOCAL_ENV_DIR>/<pkg>.env (всегда 0600)."""
         preset_path = self.get_local_preset_path(pkg_name)
         existing = preset_path if os.path.isfile(preset_path) else None
         rendered = self.parser.render_with_values(template_path, values, existing_path=existing)
         materialized, _ = EnvGenerator.materialize_env_text(rendered, for_system=False)
-        self._atomic_write_0600(preset_path, materialized)
+        self._atomic_write(preset_path, materialized, mode=0o600)
         return preset_path
 
     def apply_preset_to_system_env(
-        self, pkg_name: str, template_path: str, dest_path: str, values: Dict[str, str]
+        self, pkg_name: str, template_path: str, dest_path: str, values: Dict[str, str], mode: Optional[int] = None
     ) -> Tuple[str, Optional[str]]:
-        """Сохраняет пресет во внутреннее хранилище и применяет его в системный .env с бэкапом .de_bak."""
+        """Сохраняет пресет во внутреннее хранилище и применяет его в системный .env с сохранением прав."""
         preset_path = self.save_local_preset(pkg_name, template_path, values)
         try:
-            dest_dir = os.path.dirname(dest_path)
-            if dest_dir and not os.path.exists(dest_dir):
-                os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+            eff_mode = mode if mode is not None else ((os.stat(dest_path).st_mode & 0o7777) if os.path.isfile(dest_path) else 0o600)
+            self._ensure_env_dir(os.path.dirname(dest_path), eff_mode, mode_explicit=(mode is not None))
             if os.path.isfile(dest_path):
                 shutil.copy2(dest_path, f"{dest_path}.de_bak")
             with open(preset_path, "r", encoding="utf-8") as src_f:
                 preset_content = src_f.read()
             sys_content, _ = EnvGenerator.materialize_env_text(preset_content, for_system=True)
-            self._atomic_write_0600(dest_path, sys_content)
+            self._atomic_write(dest_path, sys_content, mode=eff_mode)
             return preset_path, None
         except PermissionError:
             warn = (
@@ -120,30 +140,29 @@ class EnvUpsertManager:
             return fname[:-4]
         return None
 
-    def upsert_env_file(self, src_path: str, dest_path: str, pkg_name: Optional[str] = None) -> bool:
-        """
-        Обновляет целевой .env неразрушающим образом:
-        - переносит комментарии над новыми ключами;
-        - разворачивает #GEN:...# (кроме #GEN:pkg:...#);
-        - безопасно раскрывает #SKIP# в пустое значение с меткой '# #SKIP#' в системном .env.
-        """
+    def upsert_env_file(
+        self,
+        src_path: str,
+        dest_path: str,
+        pkg_name: Optional[str] = None,
+        mode: int = 0o600,
+        mode_explicit: bool = False,
+    ) -> bool:
+        """Обновляет целевой .env неразрушающим образом с учётом mode из манифеста."""
         dest_dir = os.path.dirname(dest_path)
         inferred_pkg = pkg_name or self._infer_pkg_name_from_dest(dest_path)
         preset_path = self.get_local_preset_path(inferred_pkg) if inferred_pkg else None
         effective_src = preset_path if (preset_path and os.path.isfile(preset_path)) else src_path
-
         src_keys, src_lines = self.parser.parse_file(effective_src)
 
         if self.context.dry_run:
             if not os.path.exists(dest_path) or self.context.clean_env:
-                self.context.log(f"🔎 [DRY-RUN] ENV: Создание/перезапись {dest_path}")
+                self.context.log(f"🔎 [DRY-RUN] ENV: Создание/перезапись {dest_path} (mode {oct(mode)})")
             else:
                 existing_keys, _ = self.parser.parse_file(dest_path)
                 new_keys = [k for k in src_keys if k not in existing_keys]
-                if new_keys:
-                    self.context.log(f"🔎 [DRY-RUN] ENV: Будут добавлены новые ключи в {dest_path}: {', '.join(new_keys)}")
-                else:
-                    self.context.log(f"🔎 [DRY-RUN] ENV: Все ключи уже присутствуют в {dest_path}, изменений нет.")
+                msg = f"Будут добавлены новые ключи в {dest_path}: {', '.join(new_keys)}" if new_keys else f"Все ключи уже присутствуют в {dest_path}, изменений нет."
+                self.context.log(f"🔎 [DRY-RUN] ENV: {msg}")
             return True
 
         approval_cb = getattr(self.context, "env_approval_callback", None)
@@ -155,63 +174,54 @@ class EnvUpsertManager:
                 effective_src = preset_path
                 src_keys, src_lines = self.parser.parse_file(effective_src)
 
-        if not os.path.exists(dest_dir):
-            os.makedirs(dest_dir, mode=0o700, exist_ok=True)
-            self.transaction_manager.record_created_dir(dest_dir)
+        self._ensure_env_dir(dest_dir, mode, mode_explicit=mode_explicit, record_txn=True)
 
         if not os.path.exists(dest_path) or self.context.clean_env or isinstance(approved_from_tui, dict):
             with open(effective_src, "r", encoding="utf-8") as f:
                 content = f.read()
-
             content, prompted = self._resolve_prompts_with_flag(content)
             preset_content, gen_keys = EnvGenerator.materialize_env_text(content, for_system=False)
             if (prompted or gen_keys) and inferred_pkg and preset_path:
-                self._atomic_write_0600(preset_path, preset_content)
-
+                self._atomic_write(preset_path, preset_content, mode=0o600)
             sys_content, _ = EnvGenerator.materialize_env_text(preset_content, for_system=True)
-
             if os.path.exists(dest_path):
                 backup_path = f"{dest_path}.de_bak"
                 shutil.copy2(dest_path, backup_path)
                 self.transaction_manager.record_backup(dest_path, backup_path)
             else:
                 self.transaction_manager.record_created_file(dest_path)
-
-            self._atomic_write_0600(dest_path, sys_content)
+            self._atomic_write(dest_path, sys_content, mode=mode)
             gen_note = f" (сгенерированы ключи: {', '.join(gen_keys)})" if gen_keys else ""
-            self.context.log(f"🔐 Сконфигурирован ENV файл: {dest_path}{gen_note}")
+            self.context.log(f"🔐 Сконфигурирован ENV файл: {dest_path} (mode {oct(mode)}){gen_note}")
             return True
 
         existing_keys, _ = self.parser.parse_file(dest_path)
         new_blocks: List[str] = []
         added_count = 0
-
         for item in src_lines:
-            if item["type"] == "pair":
-                k = item["key"]
-                if k not in existing_keys:
-                    resolved_raw = self._resolve_prompts(item["raw"])
-                    mat_line, _ = EnvGenerator.materialize_env_text(resolved_raw, for_system=True)
-                    leading = item.get("leading_comments") or []
-                    if leading:
-                        new_blocks.extend(leading)
-                    new_blocks.append(mat_line.rstrip("\n"))
-                    added_count += 1
+            if item["type"] == "pair" and item["key"] not in existing_keys:
+                resolved_raw = self._resolve_prompts(item["raw"])
+                mat_line, _ = EnvGenerator.materialize_env_text(resolved_raw, for_system=True)
+                if item.get("leading_comments"):
+                    new_blocks.extend(item["leading_comments"])
+                new_blocks.append(mat_line.rstrip("\n"))
+                added_count += 1
 
         if added_count > 0:
             backup_path = f"{dest_path}.de_bak"
             shutil.copy2(dest_path, backup_path)
             self.transaction_manager.record_backup(dest_path, backup_path)
-
             with open(dest_path, "a", encoding="utf-8") as f:
                 f.write("\n\n# --- Added by Deploy Engine update ---\n")
                 for line in new_blocks:
                     f.write(f"{line}\n")
-            os.chmod(dest_path, 0o600)
+            if mode_explicit:
+                os.chmod(dest_path, mode)
             self.context.log(f"🔄 В ENV {dest_path} добавлены новые переменные ({added_count} шт.)")
         else:
+            if mode_explicit:
+                os.chmod(dest_path, mode)
             self.context.log(f"🔒 ENV {dest_path} актуален, существующие секреты не затронуты.")
-
         return True
 
     def remove_env(self, pkg_name: str, purge: bool = False) -> None:
@@ -244,50 +254,37 @@ class EnvUpsertManager:
         pattern = re.compile(r"\{\{PROMPT:(.*?)\}\}")
         if not pattern.search(text):
             return text, False
-
         is_interactive = (
-            sys.stdin.isatty()
-            and not os.environ.get("DE_NONINTERACTIVE")
-            and not self.context.non_interactive
-            and not getattr(self.context, "in_tui", False)
+            sys.stdin.isatty() and not os.environ.get("DE_NONINTERACTIVE")
+            and not self.context.non_interactive and not getattr(self.context, "in_tui", False)
         )
         was_prompted = False
 
         def replace_match(match: re.Match) -> str:
             nonlocal was_prompted
             inner = match.group(1).strip()
-            default_val = ""
-            notice = inner
-
+            default_val, notice = "", inner
             if ":" in inner and not inner.endswith(")"):
                 left, right = inner.rsplit(":", 1)
                 if "(" not in right and ")" not in right:
-                    notice = left.strip()
-                    default_val = right.strip()
+                    notice, default_val = left.strip(), right.strip()
                     if default_val.startswith("default="):
-                        default_val = default_val[len("default=") :].strip()
-
+                        default_val = default_val[len("default="):].strip()
             if is_interactive and default_val == "":
                 print(f"\n💬 [ОБЯЗАТЕЛЬНЫЙ ПАРАМЕТР]: {notice}")
                 try:
-                    sys.stdout.write("👉 Введите значение (или #SKIP# для пропуска): ")
-                    sys.stdout.flush()
+                    sys.stdout.write("👉 Введите значение (или #SKIP# для пропуска): "); sys.stdout.flush()
                     with open("/dev/tty", "r", encoding="utf-8") as tty:
                         line = tty.readline()
-                        if line == "":
-                            raise KeyboardInterrupt()
+                        if line == "": raise KeyboardInterrupt()
                         user_input = line.strip()
                     was_prompted = True
                     return user_input
-                except KeyboardInterrupt:
-                    raise
-                except Exception:
-                    return default_val
-
+                except KeyboardInterrupt: raise
+                except Exception: return default_val
             return default_val
 
         return pattern.sub(replace_match, text), was_prompted
 
     def _resolve_prompts(self, text: str) -> str:
-        resolved, _ = self._resolve_prompts_with_flag(text)
-        return resolved
+        return self._resolve_prompts_with_flag(text)[0]

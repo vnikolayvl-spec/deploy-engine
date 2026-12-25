@@ -22,7 +22,6 @@ _WARNED_PERMISSION_PATHS: Set[str] = set()
 DEFAULT_CONFIG: Dict[str, str] = {
     "DE_SYS_BIN": "/usr/local/bin",
     "DE_SYS_SYSTEMD": "/etc/systemd/system",
-    "DE_VENV_PATH": "./.venv",
     "DE_ENV_PATH": "/etc/default",
     "DE_ENV_PREFIX": "de_",
     "DE_STATE_DIR": "/var/lib",
@@ -249,7 +248,7 @@ def load_config(
             (f"./{d}" for d in pkg_dir_names if _safe_is_dir(os.path.join(data_dir, d))),
             "./packages",
         )
-    default_venv = os.path.join(effective_env["DE_OPT_DIR"], "de_deploy-engine", "files", ".venv") if is_prod else "./.venv"
+    default_venv = os.path.join(effective_env["DE_OPT_DIR"], "de_deploy-engine", "venv") if is_prod else "./.venv"
     return {
         "IS_PROD": "true" if is_prod else "false",
         "SYS_BIN": effective_env["DE_SYS_BIN"],

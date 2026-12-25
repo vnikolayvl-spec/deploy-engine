@@ -1,7 +1,7 @@
 {
   "packages": {
     "deploy-engine": {
-      "version": "4.5.0",
+      "version": "4.6.0",
       "desc": "Модульный кроссплатформенный оркестратор развертывания пакетов, резервного копирования и TUI-управления",
       "sys_packages": {
         "linux": [
@@ -43,6 +43,10 @@
         {
           "path": "{{DATA_DIR}}/servers",
           "mode": "1777"
+        },
+        {
+          "path": "{{DATA_DIR}}/events",
+          "mode": "0755"
         }
       ],
       "include": [

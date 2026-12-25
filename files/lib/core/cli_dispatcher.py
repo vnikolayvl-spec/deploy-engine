@@ -17,6 +17,7 @@ from lib.discovery.archive_package_loader import ArchivePackageLoader
 from lib.env.env_config_editor import EnvConfigEditor
 from lib.env.env_inspector import EnvInspector
 from lib.env.env_reload_service import EnvReloadService
+from lib.events.event_cli import EventCliHandler
 from lib.installer.selective_unit_runner import SelectiveUnitRunner
 from lib.remote.remote_deployer import RemoteDeployer
 from lib.repo.repo_cli import RepoCliHandler
@@ -161,6 +162,9 @@ def dispatch_cli(
         return
     if action == "update":
         RepoCliHandler.handle_update(engine, args)
+        return
+    if action == "event":
+        EventCliHandler.handle_event(engine, targets, args)
         return
     targets, scanned_count = load_engine_sources(engine, args, action, targets)
 

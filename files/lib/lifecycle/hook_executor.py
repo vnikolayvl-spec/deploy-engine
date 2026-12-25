@@ -55,6 +55,7 @@ class HookExecutor:
         command_or_script: Optional[Union[str, List[str]]],
         pkg_name: str,
         pkg_dir: str = ".",
+        extra_macros: Optional[dict] = None,
     ) -> bool:
         """
         Запускает хук (pre_install, post_install, pre_uninstall, post_uninstall).
@@ -72,7 +73,7 @@ class HookExecutor:
             if isinstance(command_or_script, list)
             else [str(command_or_script)]
         )
-        hook_ctx = HookContext(clean_pkg, pkg_dir, provider=self.provider)
+        hook_ctx = HookContext(clean_pkg, pkg_dir, provider=self.provider, extra_macros=extra_macros)
         hook_env = self.provider.get_hook_env() if self.provider else None
         is_manifest_hook = hook_name in self.MANIFEST_HOOKS
 
